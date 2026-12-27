@@ -30,14 +30,10 @@
   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
 
   # UniXNU 启动链（vendor_boot FAT RAM 盘 + DarwinBoot LZMA + UniXNU 启动器）
-  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
-  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
-  INF DarwinBootPkg/Driver/DarwinBoot.inf
-  INF UniXNUPkg/Application/UniXNU/UniXNU.inf
 
   # TB710FU 自有驱动（SPMI 按键、Ramoops、GOP 显示、触控、电池、面板电源、槽位、UFS 兜底、CDC）
   INF tb710fuPkg/Drivers/Tb710fuKeyInputDxe/Tb710fuKeyInputDxe.inf
-  INF tb710fuPkg/Drivers/Tb710fuRamoopsDxe/Tb710fuRamoopsDxe.inf
+  INF tb710fuPkg/Drivers/Tb710fuHandoffDxe/Tb710fuHandoffDxe.inf
   INF tb710fuPkg/Drivers/Tb710fuDisplayDxe/Tb710fuDisplayDxe.inf
 !if $(TB710FU_ENABLE_PERIPH_PROBE) == 1
   INF tb710fuPkg/Drivers/Tb710fuTouchDxe/Tb710fuTouchDxe.inf
@@ -45,7 +41,6 @@
   INF tb710fuPkg/Drivers/Tb710fuPanelPowerDxe/Tb710fuPanelPowerDxe.inf
 !endif
   INF tb710fuPkg/Drivers/Tb710fuUfsDxe/Tb710fuUfsDxe.inf
-  INF tb710fuPkg/Drivers/Tb710fuSlotDxe/Tb710fuSlotDxe.inf
   INF tb710fuPkg/Drivers/Tb710fuCdcDxe/Tb710fuCdcDxe.inf
 
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
@@ -61,8 +56,8 @@
   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
 
-  # 中文设置界面（FILE_GUID 复用 PcdBootManagerMenuFile）
-  INF tb710fuPkg/Applications/Tb710fuMenu/Tb710fuMenu.inf
+  # 第一级菜单加载器（FILE_GUID 复用 PcdBootManagerMenuFile，加载 ESP 的 MENU.EFI）
+  INF tb710fuPkg/Applications/Tb710fuMenuLauncher/Tb710fuMenuLauncher.inf
 
 !if $(TB710FU_ENABLE_UFS) == 1
   # 最小 8 驱动 Qualcomm UFS 发布链（不含任何黑屏/崩溃厂商模块）

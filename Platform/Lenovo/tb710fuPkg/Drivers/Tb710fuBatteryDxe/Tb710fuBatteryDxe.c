@@ -51,6 +51,8 @@
 #define ADC5_VBAT_CHGR           0x94U
 #define ADC5_VBAT_QBG            0x8FU
 #define ADC5_VPH_PWR             0x8EU
+#define ADC5_USB_SNS_V_16        0x11U   /* PM8550B USB sense /16 (SCALE_HW_CALIB_DEFAULT) */
+#define ADC5_IIN_SMB             0x19U   /* PM8550B SMB input current, prescale 1280/4100 */
 
 //
 // 电压到电量的粗映射（锂离子放电曲线近似，仅用于指示）
@@ -286,6 +288,59 @@ ReadBatteryVoltage (
   return EFI_SUCCESS;
 }
 
+/** ADC5 Gen3 code -> microvolts, per qcom_vadc_scale_hw_calib_current():
+ *  vref = 1875 mV, full_scale_code_volt = 0x70E4 (28900).
+**/
+STATIC
+UINT32
+AdcCodeToMicrovolts (
+  IN UINT16  Raw
+  )
+{
+  return (UINT32)(((UINT64)Raw * 1875000ULL) / 0x70E4ULL);
+}
+
+/** Read USB input power (mW) from PM8550B ADC5, matching Linux qcom-battmgr-usb:
+ *  IIN_SMB (0x19) prescale = 1280/4100; USB_SNS_V_16 (0x11) divided by 16.
+ *  power_mw = vusb_uv * iin_ua / 1e9. Returns 0 if unreadable.
+**/
+STATIC UINT32  mLastValidPowerMw = 0;
+
+STATIC
+EFI_STATUS
+ReadChargerPowerMw (
+  OUT UINT32  *PowerMw
+  )
+{
+  EFI_STATUS  Status;
+  UINT16      RawIin;
+  UINT16      RawVusb;
+  UINT64      IinUa;
+  UINT64      VusbUv;
+  UINT64      Mw;
+
+  /* Hold the last valid reading on transient ADC failures so the UI does not
+   * flicker between "X.XW" and "--W". Caller clears on adapter removal. */
+  *PowerMw = mLastValidPowerMw;
+  Status = Adc5ReadChannel (ADC5_IIN_SMB, &RawIin);
+  if (EFI_ERROR (Status) || (RawIin == 0U) || (RawIin == 0xFFFFU)) {
+    return EFI_DEVICE_ERROR;
+  }
+  Status = Adc5ReadChannel (ADC5_USB_SNS_V_16, &RawVusb);
+  if (EFI_ERROR (Status) || (RawVusb == 0U) || (RawVusb == 0xFFFFU)) {
+    return EFI_DEVICE_ERROR;
+  }
+  IinUa  = ((UINT64)AdcCodeToMicrovolts (RawIin) * 4100ULL) / 1280ULL;
+  VusbUv = (UINT64)AdcCodeToMicrovolts (RawVusb) * 16ULL;
+  Mw     = (VusbUv * IinUa) / 1000000000ULL;
+  if (Mw > 200000ULL) {
+    return EFI_DEVICE_ERROR;
+  }
+  mLastValidPowerMw = (UINT32)Mw;
+  *PowerMw = mLastValidPowerMw;
+  return EFI_SUCCESS;
+}
+
 /**
   读充电状态。
 **/
@@ -386,6 +441,14 @@ BatteryGetInfo (
   if (!EFI_ERROR (Status)) {
     Info->ChargeState   = ChargeState;
     Info->AdapterPresent = Adapter;
+  }
+
+  if (ChargeState == Tb710fuChargeNoAdapter) {
+    mLastValidPowerMw = 0;
+  }
+  (VOID)ReadChargerPowerMw (&Info->PowerMw);
+  if (Info->PowerMw > 0U) {
+    DEBUG ((DEBUG_INFO, "Tb710fuBattery: USB input power=%umW\n", Info->PowerMw));
   }
 
   return EFI_SUCCESS;

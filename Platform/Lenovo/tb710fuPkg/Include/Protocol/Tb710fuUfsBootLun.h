@@ -1,5 +1,5 @@
 /** @file
-  TB710FU UFS Boot LUN (bBootLunEn, Attribute 0x00) 读写协议。
+  TB710FU UFS Boot LUN (bBootLunEn, Attribute 0x00) 只读诊断协议。
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -18,16 +18,8 @@ EFI_STATUS
   OUT UINT8                          *BootLun
   );
 
-typedef
-EFI_STATUS
-(EFIAPI *TB710FU_UFS_SET_BOOT_LUN)(
-  IN  TB710FU_UFS_BOOT_LUN_PROTOCOL  *This,
-  IN  UINT8                          BootLun
-  );
-
 struct _TB710FU_UFS_BOOT_LUN_PROTOCOL {
   TB710FU_UFS_GET_BOOT_LUN  GetBootLun;
-  TB710FU_UFS_SET_BOOT_LUN  SetBootLun;
 };
 
 extern EFI_GUID gTb710fuUfsBootLunProtocolGuid;

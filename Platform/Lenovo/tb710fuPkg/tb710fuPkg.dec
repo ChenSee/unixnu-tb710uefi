@@ -71,7 +71,7 @@
   ## 专用 UFS LUN0 BlockIo 协议（仅供 misc BCB 读写使用，避免 PartitionDxe/FatDxe 扫描全部用户分区）
   gTb710fuUfsLun0ProtocolGuid = { 0x8E3A5C14, 0x2D7B, 0x4A91, { 0x91, 0x6F, 0x3C, 0x42, 0x5A, 0x88, 0xD1, 0x00 } }
 
-  ## UFS bBootLunEn（Attribute 0x00）读写协议，用于在切 A/B 槽时同步切换 UFS Boot LUN 1/2
+  ## UFS bBootLunEn（Attribute 0x00）只读诊断协议（单槽模式不再切换 Boot LUN）
   gTb710fuUfsBootLunProtocolGuid = { 0x9A3C7E12, 0x4B85, 0x4D61, { 0xB2, 0x09, 0x71, 0x0F, 0x66, 0xA1, 0xC4, 0x08 } }
 
 [PcdsFixedAtBuild]
@@ -85,7 +85,7 @@
   gTb710fuPkgTokenSpaceGuid.PcdUiLanguageChinese|1|UINT8|0x00000005
 
   ## 开机进菜单的超时秒数（0 = 一直等待）
-  gTb710fuPkgTokenSpaceGuid.PcdMenuTimeoutSeconds|10|UINT16|0x00000007
+  gTb710fuPkgTokenSpaceGuid.PcdMenuTimeoutSeconds|3|UINT16|0x00000007
 
   ## SPMI 仲裁器
   gTb710fuPkgTokenSpaceGuid.PcdSpmiArbiterCoreBase|0x0C400000|UINT64|0x00000010
@@ -121,8 +121,7 @@
   gTb710fuPkgTokenSpaceGuid.PcdUfsSmmuStreamId|0x60|UINT32|0x00000033
   gTb710fuPkgTokenSpaceGuid.PcdUfsEnableSelfInit|1|UINT8|0x00000034
 
-  ## UFS 写入开关：1 = 允许 GPT 属性写回（带写后回读校验），0 = 只读
-  ## 首次实机验证时建议先设 0，确认读路径无误后再打开。
+  ## UFS 写入开关：1 = 允许 misc BCB 写入（单槽模式不写 GPT/bBootLunEn），0 = 只读
   gTb710fuPkgTokenSpaceGuid.PcdUfsAllowWrite|1|UINT8|0x00000035
 
   ## USB DWC3
