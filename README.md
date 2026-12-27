@@ -10,9 +10,9 @@
 > `feat/single-slot-esp-boot` 分支已在 TB710FU（8 GiB，仅 A 槽可启动、Bootloader 上锁）
 > 真机完成 **Android / Linux / 关机充电** 三条路径端到端验证。
 
-## 与上游 `main` 的机制差异
+## 与旧 `main` 的机制差异
 
-| 维度 | 上游 `main` | 本分支（已删除切槽） |
+| 维度 | 旧 `main` | 本main（已删除切槽） |
 |---|---|---|
 | 启动槽 | `boot_b` 固件 ↔ `boot_a` 安卓来回切槽 | **始终 A 槽启动**，不切槽、不碰 GPT / `bBootLunEn` |
 | 选系统 | `DoSlotSwitch()` 改 TypeGUID + `bBootLunEn` + 冷复位 | **直接内存交棒**：同一次启动内跳内核入口，无重启 |
