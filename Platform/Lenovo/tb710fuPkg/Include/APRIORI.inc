@@ -43,9 +43,9 @@ APRIORI DXE {
 !endif
 
   INF tb710fuPkg/Drivers/Tb710fuKeyInputDxe/Tb710fuKeyInputDxe.inf
-  INF tb710fuPkg/Drivers/Tb710fuRamoopsDxe/Tb710fuRamoopsDxe.inf
   INF tb710fuPkg/Drivers/Tb710fuDisplayDxe/Tb710fuDisplayDxe.inf
   INF tb710fuPkg/Drivers/Tb710fuSlotDxe/Tb710fuSlotDxe.inf
+  INF tb710fuPkg/Drivers/Tb710fuHandoffDxe/Tb710fuHandoffDxe.inf
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
 
   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf

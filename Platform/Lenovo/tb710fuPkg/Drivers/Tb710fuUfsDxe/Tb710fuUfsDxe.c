@@ -1173,8 +1173,6 @@ InitializeTb710fuUfs (
   UINT32                  BlockSize;
   UINT8                   Lun;
   UINTN                   InstalledCount;
-  UINT8                   *DevicePath;
-  UFS_DEVICE_PATH         *Node;
 
   if ((PcdGet8 (PcdUfsEnableSelfInit) == 0) || (PcdGet8 (PcdUfsEnableSelfInit) == 0xFF)) {
     DEBUG ((DEBUG_INFO, "Tb710fuUfs: PcdUfsEnableSelfInit=0，跳过自建 UFS 通道\n"));
@@ -1301,29 +1299,74 @@ InitializeTb710fuUfs (
       Dev->BlockIo.WriteBlocks    = UfsWriteBlocks;
       Dev->BlockIo.FlushBlocks    = UfsFlushBlocks;
 
-      (VOID)DevicePath;
-      (VOID)Node;
-      if (Lun == 4) {
-        Status = gBS->InstallMultipleProtocolInterfaces (
-                        &Dev->Handle,
-                        &gTb710fuUfsLun4ProtocolGuid,
-                        &Dev->BlockIo,
-                        &gTb710fuUfsBootLunProtocolGuid,
-                        &mUfsBootLunProtocol,
-                        NULL
-                        );
-        if (!EFI_ERROR (Status)) {
-          Lun4Ready = TRUE;
+      {
+        /* Publish a UFS messaging device path so PartitionDxe/FatDxe can
+         * enumerate partitions (incl. ESP on LUN0) and BDS can boot them. */
+        typedef struct {
+          EFI_DEVICE_PATH_PROTOCOL  Header;
+          UINT16                    VendorId;
+          UINT16                    Reserved;
+          UINT8                     Lun[8];
+        } TB_UFS_DP;
+
+        UINTN       DpSize = sizeof (TB_UFS_DP) + 4;
+        UINT8      *DpBuf  = AllocateZeroPool (DpSize);
+        TB_UFS_DP  *Udp;
+
+        if (DpBuf == NULL) {
+          DEBUG ((DEBUG_ERROR, "Tb710fuUfs: LUN%u alloc device path failed\n", Lun));
+          continue;
         }
-      } else {
+
+        Udp = (TB_UFS_DP *)DpBuf;
+        Udp->Header.Type       = MESSAGING_DEVICE_PATH;
+        Udp->Header.SubType    = MSG_UFS_DP;
+        Udp->Header.Length[0]  = (UINT8)(sizeof (TB_UFS_DP) & 0xFF);
+        Udp->Header.Length[1]  = (UINT8)(sizeof (TB_UFS_DP) >> 8);
+        Udp->Lun[0]            = Lun;
+
+        DpBuf[sizeof (TB_UFS_DP)]     = END_DEVICE_PATH_TYPE;
+        DpBuf[sizeof (TB_UFS_DP) + 1] = END_ENTIRE_DEVICE_PATH_SUBTYPE;
+        DpBuf[sizeof (TB_UFS_DP) + 2] = 4;
+        DpBuf[sizeof (TB_UFS_DP) + 3] = 0;
+
+        Dev->Handle = NULL;
         Status = gBS->InstallMultipleProtocolInterfaces (
                         &Dev->Handle,
-                        &gTb710fuUfsLun0ProtocolGuid,
+                        &gEfiDevicePathProtocolGuid,
+                        DpBuf,
+                        &gEfiBlockIoProtocolGuid,
                         &Dev->BlockIo,
                         NULL
                         );
-        if (!EFI_ERROR (Status)) {
-          Lun0Ready = TRUE;
+        if (EFI_ERROR (Status)) {
+          FreePool (DpBuf);
+          DEBUG ((DEBUG_ERROR, "Tb710fuUfs: LUN%u install BlockIo/DevicePath failed %r\n", Lun, Status));
+          continue;
+        }
+
+        if (Lun == 4) {
+          Status = gBS->InstallMultipleProtocolInterfaces (
+                          &Dev->Handle,
+                          &gTb710fuUfsLun4ProtocolGuid,
+                          &Dev->BlockIo,
+                          &gTb710fuUfsBootLunProtocolGuid,
+                          &mUfsBootLunProtocol,
+                          NULL
+                          );
+          if (!EFI_ERROR (Status)) {
+            Lun4Ready = TRUE;
+          }
+        } else {
+          Status = gBS->InstallMultipleProtocolInterfaces (
+                          &Dev->Handle,
+                          &gTb710fuUfsLun0ProtocolGuid,
+                          &Dev->BlockIo,
+                          NULL
+                          );
+          if (!EFI_ERROR (Status)) {
+            Lun0Ready = TRUE;
+          }
         }
       }
       if (EFI_ERROR (Status)) {

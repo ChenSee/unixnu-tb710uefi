@@ -25,6 +25,7 @@ typedef enum {
 
 typedef struct {
   UINT32                VoltageMv;     // 电池电压（毫伏，实测）
+  UINT32                PowerMw;       // USB 输入功率（毫瓦，0=不可读；ADC5 IIN_SMB × USB_SNS_V_16）
   UINT8                 Percent;      // 0..100，估算
   BOOLEAN               Estimated;    // TRUE 表示百分比由电压估算
   TB710FU_CHARGE_STATE  ChargeState;

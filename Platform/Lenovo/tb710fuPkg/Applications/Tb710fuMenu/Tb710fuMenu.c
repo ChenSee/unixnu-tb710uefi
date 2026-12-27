@@ -5,7 +5,7 @@
     - 现代 2x3 圆角玻璃卡片网格（启动菜单 / 高级工具双页切换）；
     - 物理按键（音量上/下切换，电源键确认）与触控（单击选中，再次点击执行；页签单击直达）；
     - 自动启动倒计时支持 unixnu.toml [boot] default / timeout，并可通过按键、触控或串口自动暂停；
-    - 完整保留 UniXNU 启动、Android A/B 切槽、Fastboot / Fastbootd / Recovery / EDL 9008、
+    - 同包 boot_a 直接交棒原厂安卓、ESP Linux、Fastboot / Fastbootd / Recovery / EDL 9008、
       槽位重设、系统与硬件信息弹窗、USB CDC-ACM 串口诊断与交互命令。
 
   GUID 复用 PcdBootManagerMenuFile 的 UiApp GUID，BDS 会把它当作
@@ -30,6 +30,8 @@
 
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/SerialIo.h>
+#include <Protocol/SimpleFileSystem.h>
+#include <Library/DevicePathLib.h>
 
 #include "Library/Tb710fuBootSlotLib.h"
 #include "Protocol/Tb710fuBattery.h"
@@ -69,6 +71,7 @@ STATIC TB710FU_SLOT_INFO             mSlotInfo;
 STATIC BOOLEAN                       mSlotOk;
 STATIC UINT8                         mAndroidSlot;
 STATIC BOOLEAN                       mAndroidSlotOk;
+STATIC BOOLEAN                       mAndroidHandoffReady;
 STATIC BOOLEAN                       mTouchReady;
 STATIC CHAR16                        mTouchLabel[48];
 STATIC CHAR16                        mSubBuf[6][64];
@@ -77,6 +80,8 @@ STATIC UINT8                         mSerialLine[64];
 STATIC UINTN                         mSerialLineLen;
 STATIC BOOLEAN                       mSerialPolling;
 STATIC BOOLEAN                       mSerialRequestedBoot;
+STATIC BOOLEAN                       mSerialRequestedAndroid;
+STATIC BOOLEAN                       mAndroidHandoffRequested;
 
 STATIC BOOLEAN                       mTouchDownLatch;
 STATIC UINT32                        mTouchDownX;
@@ -92,7 +97,6 @@ STATIC EDGES  mLastEdges;
 
 STATIC VOID SerialPrint (IN CHAR8 *Text);
 STATIC VOID DoCdcTest (VOID);
-STATIC EFI_STATUS DoSlotSwitch (VOID);
 STATIC EFI_STATUS DoResetSlot (VOID);
 STATIC VOID ShowSystemInfoModal (VOID);
 
@@ -315,6 +319,11 @@ RefreshBatteryState (
   mUiState.BatteryMv       = 0;
   mUiState.BatteryCharging = FALSE;
   mUiState.BatteryFull     = FALSE;
+  /* Keep last valid PowerMw across transient GetInfo failures so the UI
+   * never flickers between "X.XW" and "--W". */
+  if (mBattery == NULL) {
+    mUiState.BatteryPowerMw = 0;
+  }
 
   if (mBattery != NULL) {
     ZeroMem (&Info, sizeof (Info));
@@ -324,6 +333,7 @@ RefreshBatteryState (
       mUiState.BatteryMv       = Info.VoltageMv;
       mUiState.BatteryCharging = (Info.ChargeState == Tb710fuChargeCharging);
       mUiState.BatteryFull     = (Info.ChargeState == Tb710fuChargeFull);
+      mUiState.BatteryPowerMw  = Info.PowerMw;
     }
   }
 }
@@ -338,6 +348,9 @@ RefreshHardwareStatus (
 
   mSlotOk        = !EFI_ERROR (Tb710fuSlotQuery (&mSlotInfo, NULL, NULL, NULL));
   mAndroidSlotOk = mSlotOk && GetAndroidSlot (&mAndroidSlot);
+  /* Android kernel now lives on ESP; valid ABL DTB (Handoff[1]) is the gate */
+  mAndroidHandoffReady =
+    (((CONST UINT64 *)(UINTN)0x81CE4200ULL)[1] != 0);
 
   mTouchReady = FALSE;
   if (mTouch != NULL) {
@@ -372,7 +385,7 @@ ActionShortLabel (
 {
   switch (Action) {
     case ACTION_BOOT:
-      return L"UniXNU";
+      return L"Linux";
     case ACTION_PERMANENT:
       return L"Android";
     case ACTION_FASTBOOT:
@@ -401,9 +414,9 @@ GetCardAction (
     ACTION_BOOT,
     ACTION_PERMANENT,
     ACTION_FASTBOOT,
-    ACTION_RECOVERY,
     ACTION_OPEN_TOOLS,
-    ACTION_REBOOT
+    ACTION_REBOOT,
+    ACTION_SHUTDOWN
   };
   STATIC CONST TB710FU_MENU_ACTION  Page1[6] = {
     ACTION_FASTBOOTD,
@@ -426,31 +439,31 @@ BuildPageCards (
   VOID
   )
 {
-  BOOLEAN  SlotAIsAndroid = mAndroidSlotOk && (mAndroidSlot == TB710FU_SLOT_A);
+  BOOLEAN  SlotAIsAndroid = mAndroidHandoffReady;
 
   if (mUiState.ActivePage == 0) {
     // 0: UniXNU
     UnicodeSPrint (mSubBuf[0], sizeof (mSubBuf[0]), L"%s",
                    (mDefaultAction == ACTION_BOOT) ? L"就绪 · 默认启动" : L"就绪 · 启动系统");
-    mUiState.Cards[0].Title     = L"UniXNU";
+    mUiState.Cards[0].Title     = L"Linux";
     mUiState.Cards[0].Subtitle  = mSubBuf[0];
     mUiState.Cards[0].Icon      = UI_ICON_UNIXNU;
     mUiState.Cards[0].IconColor = UI_COLOR_ACCENT_SOFT;
     mUiState.Cards[0].Tone      = UI_STATUS_READY;
     mUiState.Cards[0].Available = TRUE;
 
-    // 1: Android
-    if (mAndroidSlotOk) {
-      UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"就绪 · 切换至槽位 %s", Tb710fuSlotName (mAndroidSlot));
+    // 1: Android — direct handoff to the stock Android kernel packed in boot_a
+    if (mAndroidHandoffReady) {
+      UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"就绪 · 启动安卓");
     } else {
-      UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"不可用 · 未检出安卓槽");
+      UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"不可用 · 未检出安卓");
     }
     mUiState.Cards[1].Title     = L"Android";
     mUiState.Cards[1].Subtitle  = mSubBuf[1];
     mUiState.Cards[1].Icon      = UI_ICON_ANDROID;
     mUiState.Cards[1].IconColor = UI_COLOR_OK;
-    mUiState.Cards[1].Tone      = mAndroidSlotOk ? UI_STATUS_READY : UI_STATUS_DIM;
-    mUiState.Cards[1].Available = mAndroidSlotOk;
+    mUiState.Cards[1].Tone      = mAndroidHandoffReady ? UI_STATUS_READY : UI_STATUS_DIM;
+    mUiState.Cards[1].Available = mAndroidHandoffReady;
 
     // 2: Fastboot (Bootloader)
     UnicodeSPrint (mSubBuf[2], sizeof (mSubBuf[2]), L"%s", mSlotOk ? L"就绪 · 引导器模式" : L"不可用 · 无分区表");
@@ -461,38 +474,37 @@ BuildPageCards (
     mUiState.Cards[2].Tone      = mSlotOk ? UI_STATUS_READY : UI_STATUS_DIM;
     mUiState.Cards[2].Available = mSlotOk;
 
-    // 3: Recovery (Slot A)
-    UnicodeSPrint (mSubBuf[3], sizeof (mSubBuf[3]), L"%s",
-                   SlotAIsAndroid ? L"就绪 · A 槽恢复模式" : L"不可用 · 需 A 槽安卓");
-    mUiState.Cards[3].Title     = L"Recovery";
+    // 3: 高级工具（第二排顺序：高级菜单、重启、关机）
+    UnicodeSPrint (mSubBuf[3], sizeof (mSubBuf[3]), L"EDL · Fastbootd · 信息 · 串口");
+    mUiState.Cards[3].Title     = L"高级工具";
     mUiState.Cards[3].Subtitle  = mSubBuf[3];
-    mUiState.Cards[3].Icon      = UI_ICON_RECOVERY;
-    mUiState.Cards[3].IconColor = UI_COLOR_WARN;
-    mUiState.Cards[3].Tone      = SlotAIsAndroid ? UI_STATUS_READY : UI_STATUS_DIM;
-    mUiState.Cards[3].Available = SlotAIsAndroid;
+    mUiState.Cards[3].Icon      = UI_ICON_TOOLS;
+    mUiState.Cards[3].IconColor = UI_COLOR_CYAN;
+    mUiState.Cards[3].Tone      = UI_STATUS_READY;
+    mUiState.Cards[3].Available = TRUE;
 
-    // 4: 高级工具
-    UnicodeSPrint (mSubBuf[4], sizeof (mSubBuf[4]), L"EDL · Fastbootd · 信息 · 关机");
-    mUiState.Cards[4].Title     = L"高级工具";
+    // 4: 重启
+    UnicodeSPrint (mSubBuf[4], sizeof (mSubBuf[4]), L"就绪 · 热重启设备");
+    mUiState.Cards[4].Title     = L"重启";
     mUiState.Cards[4].Subtitle  = mSubBuf[4];
-    mUiState.Cards[4].Icon      = UI_ICON_TOOLS;
-    mUiState.Cards[4].IconColor = UI_COLOR_CYAN;
+    mUiState.Cards[4].Icon      = UI_ICON_REBOOT;
+    mUiState.Cards[4].IconColor = UI_COLOR_CORAL;
     mUiState.Cards[4].Tone      = UI_STATUS_READY;
     mUiState.Cards[4].Available = TRUE;
 
-    // 5: 重启
-    UnicodeSPrint (mSubBuf[5], sizeof (mSubBuf[5]), L"就绪 · 热重启设备");
-    mUiState.Cards[5].Title     = L"重启";
+    // 5: 关机（Recovery 已废止）
+    UnicodeSPrint (mSubBuf[5], sizeof (mSubBuf[5]), L"%s", L"就绪 · 断电关机");
+    mUiState.Cards[5].Title     = L"关机";
     mUiState.Cards[5].Subtitle  = mSubBuf[5];
-    mUiState.Cards[5].Icon      = UI_ICON_REBOOT;
-    mUiState.Cards[5].IconColor = UI_COLOR_CORAL;
-    mUiState.Cards[5].Tone      = UI_STATUS_READY;
+    mUiState.Cards[5].Icon      = UI_ICON_SHUTDOWN;
+    mUiState.Cards[5].IconColor = UI_COLOR_WARN;
+    mUiState.Cards[5].Tone      = UI_STATUS_WARN;
     mUiState.Cards[5].Available = TRUE;
   } else {
     // Page 1: 高级工具与电源管理
-    // 0: Fastbootd (A 槽)
+    // 0: Fastbootd
     UnicodeSPrint (mSubBuf[0], sizeof (mSubBuf[0]), L"%s",
-                   SlotAIsAndroid ? L"就绪 · A 槽用户态" : L"不可用 · 需 A 槽安卓");
+                   SlotAIsAndroid ? L"就绪 · 用户模式" : L"不可用 · 未检出安卓");
     mUiState.Cards[0].Title     = L"Fastbootd";
     mUiState.Cards[0].Subtitle  = mSubBuf[0];
     mUiState.Cards[0].Icon      = UI_ICON_FASTBOOTD;
@@ -694,18 +706,11 @@ CheckAndroidSlotA (
   VOID
   )
 {
-  UINT8  AndroidSlot;
-
-  if (!mSlotOk) {
-    ShowToastAndWait (L"未找到 A/B 分区表，无法切到 A 槽", UI_COLOR_DANGER, 2200);
-    return FALSE;
-  }
-  if (!GetAndroidSlot (&AndroidSlot)) {
-    ShowToastAndWait (L"无法判定固件槽，已中止切槽", UI_COLOR_DANGER, 2200);
-    return FALSE;
-  }
-  if (AndroidSlot != TB710FU_SLOT_A) {
-    ShowToastAndWait (L"A 槽不是安卓槽，已中止切槽", UI_COLOR_DANGER, 2200);
+  /* Single-A-slot same-package boot_a: Android kernel lives in boot_a's
+   * BaseImage, not in the opposite A/B slot. Gate on the published handoff
+   * manifest instead of the legacy "UEFI in A -> Android in B" rule. */
+  if (!mAndroidHandoffReady) {
+    ShowToastAndWait (L"未检出安卓", UI_COLOR_DANGER, 2200);
     return FALSE;
   }
   return TRUE;
@@ -789,34 +794,13 @@ BootToBootloaderFastboot (
   return EFI_SUCCESS;
 }
 
+#define TB_ANDROID_LOAD_ADDR      0x90000000ULL
+
 STATIC
 EFI_STATUS
-BootToRecoveryA (
-  VOID
-  )
-{
-  EFI_STATUS  Status;
-
-  if (!CheckAndroidSlotA ()) {
-    return EFI_NOT_FOUND;
-  }
-  Status = Tb710fuBootSlotWriteBcb ("boot-recovery", "recovery\n");
-  if (EFI_ERROR (Status)) {
-    CHAR16  Msg[80];
-    UnicodeSPrint (Msg, sizeof (Msg), L"写入 misc BCB 失败 (%r)，未切槽", Status);
-    ShowToastAndWait (Msg, UI_COLOR_DANGER, 2200);
-    return Status;
-  }
-  Status = SetSlotA ();
-  if (EFI_ERROR (Status)) {
-    ClearBcb ();
-    return Status;
-  }
-  (VOID)MenuSetPmk8550RebootMode (0x01U);
-  ShowToastAndWait (L"重启进入 Recovery（A 槽）", UI_COLOR_OK, 1000);
-  MenuPsciColdReset ();
-  return EFI_SUCCESS;
-}
+LoadEspAndroidImage (
+  OUT UINT64  *Entry
+  );
 
 STATIC
 EFI_STATUS
@@ -861,41 +845,6 @@ BootToEdl (
 
 STATIC
 EFI_STATUS
-DoSlotSwitch (
-  VOID
-  )
-{
-  EFI_STATUS                 Status;
-  UINT8                      Target;
-  TB710FU_SLOT_APPLY_RESULT  Result;
-
-  if (!mSlotOk) {
-    ShowToastAndWait (L"未找到 A/B 分区表，无法切换", UI_COLOR_DANGER, 2000);
-    return EFI_NOT_FOUND;
-  }
-  if (!GetAndroidSlot (&Target)) {
-    ShowToastAndWait (L"无法判定固件槽，已中止切换", UI_COLOR_DANGER, 2200);
-    return EFI_NOT_FOUND;
-  }
-
-  ZeroMem (&Result, sizeof (Result));
-  Status = Tb710fuSlotSetActive (Target, FALSE, &Result);
-  if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "Tb710fuMenu: 切槽失败 (%r)\n", Status));
-    ShowToastAndWait (L"切换失败，GPT 未被修改", UI_COLOR_DANGER, 2500);
-    return Status;
-  }
-
-  (VOID)Tb710fuBootSlotWriteBcb ("", NULL);
-  (VOID)MenuSetPmk8550RebootMode (0x00U);
-  (VOID)Tb710fuSlotQuery (&mSlotInfo, NULL, NULL, NULL);
-  ShowToastAndWait (L"已切到安卓槽，正在重启", UI_COLOR_OK, 1200);
-  MenuPsciColdReset ();
-  return EFI_SUCCESS;
-}
-
-STATIC
-EFI_STATUS
 DoResetSlot (
   VOID
   )
@@ -928,7 +877,7 @@ ShowSystemInfoModal (
   VOID
   )
 {
-  TB710FU_UI_INFO_ROW            Rows[10];
+  TB710FU_UI_INFO_ROW            Rows[11];
   UINTN                          Count = 0;
   UINT8                          Other;
   UINT8                          BootLun = 0;
@@ -980,14 +929,15 @@ ShowSystemInfoModal (
   }
   Count++;
 
-  // 3. 安卓槽判定
-  UnicodeSPrint (Rows[Count].Label, sizeof (Rows[Count].Label), L"安卓目标槽");
-  if (mAndroidSlotOk) {
-    UnicodeSPrint (Rows[Count].Value, sizeof (Rows[Count].Value), L"槽位 %s（已校验固件槽分离）",
-                   Tb710fuSlotName (mAndroidSlot));
+  // 3. 安卓启动地址（boot_a 同包原厂安卓内核）
+  UnicodeSPrint (Rows[Count].Label, sizeof (Rows[Count].Label), L"安卓启动");
+  if (mAndroidHandoffReady) {
+    UnicodeSPrint (Rows[Count].Value, sizeof (Rows[Count].Value), L"0x%lx · DTB 0x%lx",
+                   ((CONST UINT64 *)(UINTN)0x81CE4200ULL)[0],
+                   ((CONST UINT64 *)(UINTN)0x81CE4200ULL)[1]);
     Rows[Count].ValueColor = UI_COLOR_OK;
   } else {
-    UnicodeSPrint (Rows[Count].Value, sizeof (Rows[Count].Value), L"未检测到独立安卓槽");
+    UnicodeSPrint (Rows[Count].Value, sizeof (Rows[Count].Value), L"未检出安卓");
     Rows[Count].ValueColor = UI_COLOR_WARN;
   }
   Count++;
@@ -1064,8 +1014,25 @@ ShowSystemInfoModal (
 
   // 9. 固件构建信息
   UnicodeSPrint (Rows[Count].Label, sizeof (Rows[Count].Label), L"固件构建");
-  UnicodeSPrint (Rows[Count].Value, sizeof (Rows[Count].Value), L"UniXNU TB710FU · %a %a", __DATE__, __TIME__);
+  UnicodeSPrint (Rows[Count].Value, sizeof (Rows[Count].Value), L"TB710FU Handoff · %a %a", __DATE__, __TIME__);
   Rows[Count].ValueColor = UI_COLOR_SUBTEXT;
+  Count++;
+
+  // 10. ABL 现场诊断（Tb710fuHandoffDxe 写入 UEFI_Log 0x81CE4000）
+  UnicodeSPrint (Rows[Count].Label, sizeof (Rows[Count].Label), L"ABL 交接现场");
+  {
+    CHAR8  Handoff[96];
+    UINTN  Idx;
+    for (Idx = 0; Idx < sizeof (Handoff) - 1; Idx++) {
+      Handoff[Idx] = ((volatile CHAR8 *)0x81CE4000ULL)[Idx];
+      if (Handoff[Idx] == '\0' || Handoff[Idx] == '\n') {
+        break;
+      }
+    }
+    Handoff[Idx] = '\0';
+    UnicodeSPrint (Rows[Count].Value, sizeof (Rows[Count].Value), L"%a", Handoff);
+    Rows[Count].ValueColor = (Handoff[0] == 'T') ? UI_COLOR_OK : UI_COLOR_WARN;
+  }
   Count++;
 
   UiRenderInfoModal (&mSurface, L"系统与硬件信息", Rows, Count, L"按任意物理键或轻触屏幕任意位置返回");
@@ -1202,8 +1169,224 @@ DoCdcTest (
     }
   }
 
+  {
+    CHAR8  Handoff[256];
+    UINTN  Idx;
+    for (Idx = 0; Idx < sizeof (Handoff) - 1; Idx++) {
+      Handoff[Idx] = ((volatile CHAR8 *)0x81CE4000ULL)[Idx];
+      if (Handoff[Idx] == 0 || Handoff[Idx] == '\n') {
+        break;
+      }
+    }
+    Handoff[Idx] = '\0';
+    AsciiSPrint (Buffer, sizeof (Buffer), "abl_handoff: %a\r\n", Handoff);
+    SerialPrint (Buffer);
+  }
+  {
+    CHAR8  Android[256];
+    UINTN  Idx;
+    for (Idx = 0; Idx < sizeof (Android) - 1; Idx++) {
+      Android[Idx] = ((volatile CHAR8 *)0x81CE4100ULL)[Idx];
+      if (Android[Idx] == 0 || Android[Idx] == '\n') {
+        break;
+      }
+    }
+    Android[Idx] = '\0';
+    AsciiSPrint (Buffer, sizeof (Buffer), "abl_android: %a\r\n", Android);
+    SerialPrint (Buffer);
+  }
+  {
+    CHAR8  Launcher[256];
+    UINTN  Idx;
+    for (Idx = 0; Idx < sizeof (Launcher) - 1; Idx++) {
+      Launcher[Idx] = ((volatile CHAR8 *)0x81CE4300ULL)[Idx];
+      if (Launcher[Idx] == 0 || Launcher[Idx] == '\n') {
+        break;
+      }
+    }
+    Launcher[Idx] = '\0';
+    AsciiSPrint (Buffer, sizeof (Buffer), "launcher: %a\r\n", Launcher);
+    SerialPrint (Buffer);
+  }
+  AsciiSPrint (Buffer, sizeof (Buffer),
+    "android_req: magic=0x%lx entry=0x%lx dtb=0x%lx\r\n",
+    ((CONST UINT64 *)(UINTN)0x81CE4400ULL)[2],
+    ((CONST UINT64 *)(UINTN)0x81CE4400ULL)[0],
+    ((CONST UINT64 *)(UINTN)0x81CE4400ULL)[1]);
+  SerialPrint (Buffer);
   SerialPrint ("== END DIAG ==\r\n");
   ShowToastAndWait (L"诊断结果已发送到串口", UI_COLOR_OK, 1600);
+}
+
+STATIC
+EFI_STATUS
+BootEspLinux (
+  VOID
+  )
+{
+  EFI_STATUS                       Status;
+  EFI_HANDLE                      *Handles = NULL;
+  UINTN                            Count = 0;
+  UINTN                            Index;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs;
+  EFI_FILE_PROTOCOL               *Root;
+  EFI_FILE_PROTOCOL               *File;
+  EFI_DEVICE_PATH_PROTOCOL        *Dp;
+  EFI_HANDLE                       ImageHandle = NULL;
+  CHAR16                           Path[] = L"\\EFI\\BOOT\\BOOTAA64.EFI";
+
+  Status = gBS->LocateHandleBuffer (ByProtocol,
+                  &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status) || Count == 0) {
+    SerialPrint ("ESP: no SimpleFileSystem volume\r\n");
+    return EFI_NOT_FOUND;
+  }
+  for (Index = 0; Index < Count; Index++) {
+    Status = gBS->HandleProtocol (Handles[Index],
+                   &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+    Status = Fs->OpenVolume (Fs, &Root);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+    Status = Root->Open (Root, &File, Path, EFI_FILE_MODE_READ, 0);
+    if (EFI_ERROR (Status)) {
+      Root->Close (Root);
+      continue;
+    }
+    File->Close (File);
+    Root->Close (Root);
+    Dp = FileDevicePath (Handles[Index], Path);
+    if (Dp == NULL) {
+      continue;
+    }
+    Status = gBS->LoadImage (FALSE, gImageHandle, Dp, NULL, 0, &ImageHandle);
+    FreePool (Dp);
+    if (EFI_ERROR (Status)) {
+      SerialPrint ("ESP: LoadImage failed\r\n");
+      continue;
+    }
+    SerialPrint ("ESP: starting BOOTAA64.EFI\r\n");
+    return gBS->StartImage (ImageHandle, NULL, NULL);
+  }
+  SerialPrint ("ESP: \\EFI\\BOOT\\BOOTAA64.EFI not found\r\n");
+  return EFI_NOT_FOUND;
+}
+
+#define TB_ANDROID_LOAD_MAX   0x2400000U   /* 36 MiB (Image is 0x21fba00) */
+
+/** Load the stock Android ARM64 Image from ESP into a fixed safe DRAM slot.
+  The stock Image's code2 at +4 is a PC-relative B to the real kernel stext
+  (ImageBase + 0x1BEA32B8), so it is position-independent and can be relocated
+  from boot_a's BaseImage to any 2 MiB-aligned address.
+**/
+STATIC
+EFI_STATUS
+LoadEspAndroidImage (
+  OUT UINT64  *Entry
+  )
+{
+  EFI_STATUS                       Status;
+  EFI_HANDLE                      *Handles = NULL;
+  UINTN                            Count = 0;
+  UINTN                            Index;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs;
+  EFI_FILE_PROTOCOL               *Root;
+  EFI_FILE_PROTOCOL               *File;
+  CHAR16                           Path[] = L"\\EFI\\TB710FU\\ANDROID.IMG";
+  UINT64                           Size;
+  CONST UINT32                    *Head = (CONST UINT32 *)(UINTN)TB_ANDROID_LOAD_ADDR;
+
+  Status = gBS->LocateHandleBuffer (ByProtocol,
+                  &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status) || (Count == 0)) {
+    SerialPrint ("ANDROID: no SimpleFileSystem volume\r\n");
+    return EFI_NOT_FOUND;
+  }
+  for (Index = 0; Index < Count; Index++) {
+    Status = gBS->HandleProtocol (Handles[Index],
+                   &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+    Status = Fs->OpenVolume (Fs, &Root);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+    Status = Root->Open (Root, &File, Path, EFI_FILE_MODE_READ, 0);
+    if (EFI_ERROR (Status)) {
+      Root->Close (Root);
+      continue;
+    }
+    Size = TB_ANDROID_LOAD_MAX;
+    Status = File->Read (File, &Size, (VOID *)(UINTN)TB_ANDROID_LOAD_ADDR);
+    File->Close (File);
+    Root->Close (Root);
+    if (EFI_ERROR (Status) || (Size < 0x40)) {
+      SerialPrint ("ANDROID: ESP read failed\r\n");
+      return EFI_LOAD_ERROR;
+    }
+    if ((Head[0x38 / 4] != 0x644D5241U) || (Head[1] != 0x146FA8CAU)) {
+      SerialPrint ("ANDROID: ESP image header mismatch\r\n");
+      return EFI_LOAD_ERROR;
+    }
+    *Entry = TB_ANDROID_LOAD_ADDR + 4;
+    {
+      CHAR8  Msg[160];
+      AsciiSPrint (Msg, sizeof (Msg),
+        "ANDROID: loaded ESP ANDROID.IMG at 0x%lx size=0x%lx entry=0x%lx\r\n",
+        (UINT64)TB_ANDROID_LOAD_ADDR, Size, *Entry);
+      SerialPrint (Msg);
+    }
+    return EFI_SUCCESS;
+  }
+  SerialPrint ("ANDROID: \\EFI\\TB710FU\\ANDROID.IMG not found\r\n");
+  return EFI_NOT_FOUND;
+}
+
+/** Request direct Android handoff from the first-stage MenuLauncher in boot_a.
+  MENU.EFI runs from ESP-allocated memory; the actual MMU/cache teardown and
+  branch into the stock Android kernel must execute from boot_a's identity-mapped
+  FD (same environment as the proven in-FD menu). Publish the request and return.
+**/
+STATIC
+EFI_STATUS
+BootAndroidHandoff (
+  VOID
+  )
+{
+  CONST UINT64  *Handoff = (CONST UINT64 *)(UINTN)0x81CE4200ULL;
+  UINT64        *Request = (UINT64 *)(UINTN)0x81CE4400ULL;
+  UINT64         Entry = 0;
+  UINT64         Dtb;
+
+  Dtb = Handoff[1];
+  if (Dtb == 0) {
+    ShowToastAndWait (L"未检出安卓", UI_COLOR_DANGER, 2500);
+    return EFI_NOT_FOUND;
+  }
+  if (EFI_ERROR (LoadEspAndroidImage (&Entry))) {
+    ShowToastAndWait (L"未检出安卓", UI_COLOR_DANGER, 2500);
+    return EFI_NOT_FOUND;
+  }
+
+  {
+    CHAR8  Msg[192];
+
+    AsciiSPrint (Msg, sizeof (Msg),
+      "ANDROID: ENTRY=0x%lx DTB=0x%lx BASE=0x%lx MANIFEST=0x%lx\r\n",
+      Entry, Dtb, (UINT64)TB_ANDROID_LOAD_ADDR, Handoff[3]);
+    SerialPrint (Msg);
+  }
+  Request[0] = Entry;
+  Request[1] = Dtb;
+  Request[2] = 0x544E4441524F414CULL;  // "ANDROID" magic
+  Request[3] = (UINT64)TB_ANDROID_LOAD_ADDR;
+  mAndroidHandoffRequested = TRUE;
+  CleanupGraphics ();
+  return EFI_SUCCESS;
 }
 
 STATIC
@@ -1214,15 +1397,15 @@ ExecuteAction (
 {
   switch (Action) {
     case ACTION_BOOT:
-      return EFI_SUCCESS;
+      return BootEspLinux ();
     case ACTION_PERMANENT:
-      return DoSlotSwitch ();
+      return BootAndroidHandoff ();
     case ACTION_FASTBOOTD:
       return BootToFastbootd ();
     case ACTION_FASTBOOT:
       return BootToBootloaderFastboot ();
     case ACTION_RECOVERY:
-      return BootToRecoveryA ();
+      return EFI_UNSUPPORTED;  /* Recovery retired 2026-12-27 */
     case ACTION_EDL:
       return BootToEdl ();
     case ACTION_ONESHOT:
@@ -1255,13 +1438,13 @@ SerialDispatch (
     SerialPrint ("commands: boot | android | fastbootd | fastboot | recovery | edl | diag | slot | resetslot | reboot | shutdown | help\r\n");
     return FALSE;
   } else if ((AsciiStrCmp (Command, "boot") == 0) || (AsciiStrCmp (Command, "xnu") == 0)) {
-    SerialPrint ("booting UniXNU...\r\n");
+    SerialPrint ("booting ESP Linux...\r\n");
     mSerialRequestedBoot = TRUE;
     return FALSE;
   } else if (AsciiStrCmp (Command, "android") == 0) {
-    SerialPrint ("switching to Android slot...\r\n");
-    (VOID)DoSlotSwitch ();
-    return TRUE;
+    SerialPrint ("handoff to stock Android...\r\n");
+    mSerialRequestedAndroid = TRUE;
+    return FALSE;
   } else if (AsciiStrCmp (Command, "fastbootd") == 0) {
     SerialPrint ("switching slot A and writing boot-fastboot...\r\n");
     (VOID)BootToFastbootd ();
@@ -1271,8 +1454,7 @@ SerialDispatch (
     (VOID)BootToBootloaderFastboot ();
     return TRUE;
   } else if (AsciiStrCmp (Command, "recovery") == 0) {
-    SerialPrint ("switching slot A and writing boot-recovery...\r\n");
-    (VOID)BootToRecoveryA ();
+    SerialPrint ("recovery: retired\r\n");
     return TRUE;
   } else if ((AsciiStrCmp (Command, "edl") == 0) || (AsciiStrCmp (Command, "9008") == 0)) {
     SerialPrint ("entering EDL...\r\n");
@@ -1457,6 +1639,380 @@ UpdateSelectionVisual (
 //
 // ------------------------- 主入口 -------------------------
 //
+#define TB_CHARGER_MODE_ADDR  0x81CE4500ULL
+#define TB_CHARGER_MODE_MAGIC 0x4745524843415247ULL  /* "CHARGERG" */
+
+/* XBL/ABL draws a battery+bolt charging splash before UEFI starts. It cannot
+ * be disabled from UEFI, but writing the physical GOP framebuffer several
+ * times before enabling SY7758 backlight guarantees the splash never shows
+ * through when the panel wakes from blank. */
+STATIC
+VOID
+ChargerFlushFrame (
+  IN UINT32  Percent,
+  IN BOOLEAN Charging,
+  IN UINT32  PowerMw,
+  IN UINT32  PhaseMs
+  )
+{
+  UINTN  Pass;
+
+  for (Pass = 0; Pass < 3U; Pass++) {
+    UiRenderCharger (&mSurface, Percent, Charging, TRUE, PowerMw, FALSE, PhaseMs);
+    MemoryFence ();
+    gBS->Stall (20000);
+  }
+}
+
+STATIC
+VOID
+ChargerFlushBlack (
+  VOID
+  )
+{
+  UINTN  Bytes = (UINTN)mSurface.Stride * (UINTN)mSurface.Height * sizeof (UINT32);
+  UINTN  Pass;
+
+  for (Pass = 0; Pass < 3U; Pass++) {
+    ZeroMem (mSurface.Fb, Bytes);
+    MemoryFence ();
+    gBS->Stall (20000);
+  }
+}
+
+/* Voltage -> rough percent curve, identical to Tb710fuBatteryDxe mCurve.
+ * Used only as a RELATIVE delta on top of the ESP true-capacity baseline. */
+STATIC
+UINT32
+ChgVoltageToPercent (
+  IN UINT32  Mv
+  )
+{
+  STATIC CONST UINT16  V[12] = { 4350, 4200, 4100, 4000, 3900, 3800, 3750, 3700, 3650, 3600, 3500, 3400 };
+  STATIC CONST UINT8   P[12] = { 100,  95,   88,   78,   65,   50,   40,   30,   20,   12,   5,    0 };
+  UINTN  I;
+
+  if (Mv >= V[0]) {
+    return 100U;
+  }
+  for (I = 0; I < 11U; I++) {
+    if ((Mv <= V[I]) && (Mv >= V[I + 1])) {
+      UINT32  Span = V[I] - V[I + 1];
+      UINT32  Pos  = Mv - V[I + 1];
+      return (UINT32)P[I + 1] + (Pos * (UINT32)(P[I] - P[I + 1])) / Span;
+    }
+  }
+  return 0U;
+}
+
+/** Read QBG true capacity baseline written by Arch to ESP:
+ *  \EFI\TB710FU\battery.cap = "<capacity> <voltage_mv>\n"
+ * UEFI has no ADSP/battmgr link, so voltage-only estimation reads ~90% when
+ * true capacity is ~72%; the baseline anchors DisplayPct and the voltage
+ * curve provides only the charging delta. */
+STATIC
+BOOLEAN
+ChgReadEspBatteryBaseline (
+  OUT UINT32  *BasePct,
+  OUT UINT32  *BaseMv
+  )
+{
+  EFI_STATUS                       Status;
+  EFI_HANDLE                      *Handles = NULL;
+  UINTN                            Count = 0;
+  UINTN                            Index;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs;
+  EFI_FILE_PROTOCOL               *Root;
+  EFI_FILE_PROTOCOL               *File;
+  CHAR16                           Path[] = L"\\EFI\\TB710FU\\battery.cap";
+  CHAR8                            Buf[64];
+  UINT64                           Size = sizeof (Buf) - 1U;
+  UINT32                           Cap = 0;
+  UINT32                           Mv = 0;
+  UINTN                            Pos = 0;
+
+  Status = gBS->LocateHandleBuffer (ByProtocol,
+                  &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status) || (Count == 0U)) {
+    return FALSE;
+  }
+  for (Index = 0; Index < Count; Index++) {
+    Status = gBS->HandleProtocol (Handles[Index],
+                   &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+    Status = Fs->OpenVolume (Fs, &Root);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+    Status = Root->Open (Root, &File, Path, EFI_FILE_MODE_READ, 0);
+    if (EFI_ERROR (Status)) {
+      Root->Close (Root);
+      continue;
+    }
+    Size = sizeof (Buf) - 1U;
+    Status = File->Read (File, &Size, Buf);
+    File->Close (File);
+    Root->Close (Root);
+    if (EFI_ERROR (Status) || (Size == 0U)) {
+      return FALSE;
+    }
+    Buf[Size] = '\0';
+    while ((Pos < (UINTN)Size) && (Buf[Pos] >= '0') && (Buf[Pos] <= '9')) {
+      Cap = Cap * 10U + (UINT32)(Buf[Pos] - '0');
+      Pos++;
+    }
+    while ((Pos < (UINTN)Size) && ((Buf[Pos] < '0') || (Buf[Pos] > '9'))) {
+      Pos++;
+    }
+    while ((Pos < (UINTN)Size) && (Buf[Pos] >= '0') && (Buf[Pos] <= '9')) {
+      Mv = Mv * 10U + (UINT32)(Buf[Pos] - '0');
+      Pos++;
+    }
+    if ((Cap <= 100U) && (Mv >= 2500U) && (Mv <= 5200U)) {
+      *BasePct = Cap;
+      *BaseMv  = Mv;
+      return TRUE;
+    }
+    return FALSE;
+  }
+  return FALSE;
+}
+
+STATIC
+UINT32
+ChgBaselinePct (
+  IN UINT32  BasePct,
+  IN UINT32  BaseMv,
+  IN UINT32  CurMv
+  )
+{
+  INT32  Pct = (INT32)BasePct +
+               (INT32)ChgVoltageToPercent (CurMv) -
+               (INT32)ChgVoltageToPercent (BaseMv);
+
+  if (Pct < 0) {
+    return 0U;
+  }
+  return (Pct > 100) ? 100U : (UINT32)Pct;
+}
+
+/** Off-mode charging UI in first-stage UEFI: never boots Linux, never shows
+  the menu until long power key. Short power toggles the backlight; unplugging
+  VBUS for 3 s powers off. Entered only when MenuLauncher's SDAM_5/6 PON
+  cycle-boundary verdict is "charger".
+**/
+STATIC
+EFI_STATUS
+RunUefiChargerUi (
+  VOID
+  )
+{
+  #define CHG_FRAME_MS      50U
+  #define CHG_POLL_MS       3000U
+  #define CHG_TIMEOUT_MS    15000U
+  #define CHG_LONG_MS       2000U
+  #define CHG_UNPLUG_MS     4000U
+  #define CHG_BL_LEVEL      1400U
+  #define CHG_BL_DIM        1U     /* keep DSI unblank: backlight 1/4080 is visually off,
+                                    * avoiding XBL splash reload on panel wake */
+
+  UINT32  NowMs = 0;
+  UINT32  LastPollMs = 0;
+  UINT32  ScreenOnMs = 0;
+  UINT32  DisplayPct = 0xFFFFFFFFU;
+  UINT32  PowerMw = 0;
+  UINT32  LastWattStep = 0xFFFFFFFFU;
+  BOOLEAN LastCharging = FALSE;
+  BOOLEAN ScreenOn = TRUE;
+  BOOLEAN LastPower = FALSE;
+  BOOLEAN ArmLongPress = FALSE;
+  UINT32  PowerHeldMs = 0;
+  UINT32  UnplugMs = 0;
+  BOOLEAN Dirty = TRUE;
+  UINT32  BasePct = 0;
+  UINT32  BaseMv = 0;
+  BOOLEAN HasBase;
+
+  SerialPrint ("CHARGER: UEFI off-mode charging UI active\r\n");
+  HasBase = ChgReadEspBatteryBaseline (&BasePct, &BaseMv);
+  if (HasBase) {
+    CHAR8  Msg[96];
+    AsciiSPrint (Msg, sizeof (Msg),
+      "CHARGER: ESP battery baseline %d%% @ %dmV\r\n", (INT32)BasePct, (INT32)BaseMv);
+    SerialPrint (Msg);
+  }
+  RefreshBatteryState ();
+  DisplayPct = HasBase
+    ? ChgBaselinePct (BasePct, BaseMv, mUiState.BatteryMv)
+    : mUiState.BatteryPercent;
+  PowerMw = mUiState.BatteryPowerMw;
+  LastWattStep = PowerMw / 100U;
+  /* Use real USB input power as the charging gate: ReadChargeState()'s
+   * CHGR_STATUS bitfield does not reliably report Charging on this PMIC,
+   * so the bolt icon was never drawn. */
+  LastCharging = mUiState.BatteryCharging || mUiState.BatteryFull || (PowerMw >= 100U);
+  ChargerFlushFrame (DisplayPct, LastCharging, PowerMw, 0);
+  gBS->Stall (60000);
+  if (mPanelPower != NULL) {
+    mPanelPower->SetBrightness (mPanelPower, CHG_BL_LEVEL);
+  }
+  gBS->Stall (30000);
+  ChargerFlushFrame (DisplayPct, LastCharging, PowerMw, 0);
+
+  while (TRUE) {
+    TB710FU_KEY_STATE  Keys;
+    BOOLEAN            Power = FALSE;
+    BOOLEAN            Charging;
+
+    gBS->Stall (CHG_FRAME_MS * 1000U);
+    NowMs += CHG_FRAME_MS;
+
+    if ((mKeys != NULL) && !EFI_ERROR (mKeys->Poll (mKeys, &Keys))) {
+      Power = Keys.Power;
+    }
+    Charging = LastCharging;
+
+    /* 1s battery poll + hysteresis: ignore 77<->78 jitter (require +2/-3) */
+    if (NowMs - LastPollMs >= CHG_POLL_MS) {
+      UINT32  RawPct;
+      LastPollMs = NowMs;
+      RefreshBatteryState ();
+      RawPct = HasBase
+        ? ChgBaselinePct (BasePct, BaseMv, mUiState.BatteryMv)
+        : mUiState.BatteryPercent;
+      if (mUiState.HasBattery) {
+        if ((DisplayPct == 0xFFFFFFFFU) ||
+            (RawPct >= DisplayPct + 2U) ||
+            (RawPct + 3U <= DisplayPct))
+        {
+          DisplayPct = RawPct;
+          Dirty = TRUE;
+        }
+      }
+      Charging = mUiState.BatteryCharging || mUiState.BatteryFull || (PowerMw >= 100U);
+      if (Charging != LastCharging) {
+        LastCharging = Charging;
+        Dirty = TRUE;
+      }
+      {
+        UINT32  NewPwr = mUiState.BatteryPowerMw;
+        INT32   Diff;
+        if (NewPwr < 100U) {
+          /* Ignore transient zero/unreadable samples; hold last valid power */
+          NewPwr = PowerMw;
+        }
+        Diff = (NewPwr > PowerMw) ? (INT32)(NewPwr - PowerMw) : -(INT32)(PowerMw - NewPwr);
+        if ((Diff >= 300) || (Diff <= -300) || ((NewPwr == 0U) != (PowerMw == 0U))) {
+          CHAR8  PwrMsg[96];
+          PowerMw = NewPwr;
+          LastWattStep = NewPwr / 100U;
+          Dirty = TRUE;
+          AsciiSPrint (PwrMsg, sizeof (PwrMsg),
+            "CHARGER: pct=%d power=%umW\r\n", (INT32)DisplayPct, PowerMw);
+          SerialPrint (PwrMsg);
+        }
+      }
+
+      if (mUiState.HasBattery && (PowerMw < 100U) &&
+          !mUiState.BatteryCharging && !mUiState.BatteryFull) {
+        UnplugMs += CHG_POLL_MS;
+        if (UnplugMs >= CHG_UNPLUG_MS) {
+          SerialPrint ("CHARGER: unplugged -> shutdown\r\n");
+          ChargerFlushBlack ();
+          gBS->Stall (60000);
+          if (mPanelPower != NULL) {
+            mPanelPower->SetBrightness (mPanelPower, 0);
+          }
+          gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+          (VOID)MenuSmc4 (0x84000008ULL, 0, 0, 0, NULL);
+          while (TRUE) {
+            gBS->Stall (100000);
+          }
+        }
+      } else {
+        UnplugMs = 0;
+      }
+      /* Re-evaluate charging gate after the power reading update */
+      Charging = mUiState.BatteryCharging || mUiState.BatteryFull || (PowerMw >= 100U);
+      if (Charging != LastCharging) {
+        LastCharging = Charging;
+        Dirty = TRUE;
+      }
+    }
+
+    /* 15s auto screen-off like Linux (full battery also sleeps promptly) */
+    if (ScreenOn && ((NowMs - ScreenOnMs >= CHG_TIMEOUT_MS) ||
+                     (mUiState.BatteryFull && (NowMs > 5000U))))
+    {
+      ScreenOn = FALSE;
+      /* Blit the black screen BEFORE turning backlight off (no stale icon) */
+      ChargerFlushBlack ();
+      gBS->Stall (60000);
+      if (mPanelPower != NULL) {
+        mPanelPower->SetBrightness (mPanelPower, CHG_BL_DIM);
+      }
+      Dirty = TRUE;
+    }
+
+    if (Power && !LastPower) {
+      /* Linux rule: wake on press from off; do not arm long-press exit on
+       * that press so DPMS/backlight delay cannot cause an accidental exit. */
+      ArmLongPress = ScreenOn;
+      if (!ScreenOn) {
+        ScreenOn = TRUE;
+        ScreenOnMs = NowMs;
+        ChargerFlushFrame (DisplayPct, Charging, PowerMw, NowMs);
+        gBS->Stall (60000);
+        if (mPanelPower != NULL) {
+          mPanelPower->SetBrightness (mPanelPower, CHG_BL_LEVEL);
+        }
+        gBS->Stall (30000);
+        ChargerFlushFrame (DisplayPct, Charging, PowerMw, NowMs);
+        Dirty = FALSE;
+      }
+    }
+    if (Power) {
+      if (ArmLongPress && ScreenOn) {
+        PowerHeldMs += CHG_FRAME_MS;
+        if (PowerHeldMs >= CHG_LONG_MS) {
+          ((UINT64 *)(UINTN)TB_CHARGER_MODE_ADDR)[0] = 0;
+          SerialPrint ("CHARGER: long power -> reboot to menu\r\n");
+          MenuPsciColdReset ();
+          while (TRUE) {
+            gBS->Stall (100000);
+          }
+        }
+      }
+    } else {
+      if (LastPower && (PowerHeldMs >= 150U) && (PowerHeldMs < CHG_LONG_MS) && ArmLongPress) {
+        ScreenOn = FALSE;
+        ScreenOnMs = NowMs;
+        ChargerFlushBlack ();
+        gBS->Stall (60000);
+        if (mPanelPower != NULL) {
+          mPanelPower->SetBrightness (mPanelPower, CHG_BL_DIM);
+        }
+        Dirty = TRUE;
+      }
+      PowerHeldMs = 0;
+      ArmLongPress = FALSE;
+    }
+    LastPower = Power;
+
+    if (ScreenOn) {
+      if (Dirty) {
+        UiRenderCharger (&mSurface, DisplayPct, Charging, TRUE, PowerMw, FALSE, NowMs);
+        Dirty = FALSE;
+      } else if (Charging) {
+        /* 50ms gloss sweep animation, bounding-box only */
+        UiRenderCharger (&mSurface, DisplayPct, Charging, TRUE, PowerMw, TRUE, NowMs);
+      }
+    }
+  }
+}
+
 EFI_STATUS
 EFIAPI
 UefiMain (
@@ -1496,6 +2052,10 @@ UefiMain (
   gBS->LocateProtocol (&gTb710fuTouchProtocolGuid, NULL, (VOID **)&mTouch);
   gBS->LocateProtocol (&gTb710fuBatteryProtocolGuid, NULL, (VOID **)&mBattery);
   gBS->LocateProtocol (&gTb710fuPanelPowerProtocolGuid, NULL, (VOID **)&mPanelPower);
+
+  if (((CONST UINT64 *)(UINTN)TB_CHARGER_MODE_ADDR)[0] == TB_CHARGER_MODE_MAGIC) {
+    return RunUefiChargerUi ();
+  }
 
   ZeroMem (&mUiState, sizeof (mUiState));
   ZeroMem (&mMenuConfig, sizeof (mMenuConfig));
@@ -1542,6 +2102,8 @@ UefiMain (
   YesSelected          = FALSE;
   DangerConfirm        = FALSE;
   mSerialRequestedBoot = FALSE;
+  mSerialRequestedAndroid = FALSE;
+  mAndroidHandoffRequested = FALSE;
 
   FullRedraw (LastSeconds);
   ResetInputLatch ();
@@ -1662,7 +2224,7 @@ UefiMain (
         if (PendingAction == ACTION_BOOT) {
           mLastEdges = Now;
           CleanupGraphics ();
-          return EFI_SUCCESS;
+          return BootEspLinux ();
         }
 
         if ((PendingAction == ACTION_RESET_SLOT) ||
@@ -1697,6 +2259,9 @@ UefiMain (
           ResetInputLatch ();
         } else {
           Status = ExecuteAction (PendingAction);
+          if (mAndroidHandoffRequested) {
+            return EFI_SUCCESS;
+          }
           if (EFI_ERROR (Status)) {
             TimeoutMs   = 0U;
             LastSeconds = 0xFFFFFFFFU;
@@ -1751,6 +2316,9 @@ UefiMain (
         if (YesSelected) {
           FullRedraw (0xFFFFFFFFU);
           Status = ExecuteAction (PendingAction);
+          if (mAndroidHandoffRequested) {
+            return EFI_SUCCESS;
+          }
           if (EFI_ERROR (Status)) {
             TimeoutMs   = 0U;
             LastSeconds = 0xFFFFFFFFU;
@@ -1771,6 +2339,13 @@ UefiMain (
       SerialPoll (&SerialActive, &NeedRedraw);
       if (mSerialRequestedBoot) {
         CleanupGraphics ();
+        return BootEspLinux ();
+      }
+      if (mSerialRequestedAndroid) {
+        CleanupGraphics ();
+        return BootAndroidHandoff ();
+      }
+      if (mAndroidHandoffRequested) {
         return EFI_SUCCESS;
       }
       if (SerialActive && (TimeoutMs != 0U)) {
@@ -1797,9 +2372,12 @@ UefiMain (
       DEBUG ((DEBUG_INFO, "Tb710fuMenu: 超时无操作，执行默认动作 %u\n", mDefaultAction));
       if (mDefaultAction == ACTION_BOOT) {
         CleanupGraphics ();
-        return EFI_SUCCESS;
+        return BootEspLinux ();
       }
       Status = ExecuteAction (mDefaultAction);
+      if (mAndroidHandoffRequested) {
+        return EFI_SUCCESS;
+      }
       if (EFI_ERROR (Status)) {
         DEBUG ((DEBUG_WARN, "Tb710fuMenu: 默认动作失败 (%r)，暂停自动执行\n", Status));
         TimeoutMs   = 0U;

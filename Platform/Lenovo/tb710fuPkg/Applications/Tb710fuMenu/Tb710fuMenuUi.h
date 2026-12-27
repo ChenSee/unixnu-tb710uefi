@@ -61,6 +61,7 @@ typedef struct {
   UINT32    BatteryMv;
   BOOLEAN   BatteryCharging;
   BOOLEAN   BatteryFull;
+  UINT32    BatteryPowerMw;       // USB input power (mW), 0 = unavailable
   UINT32    SecondsLeft;          // 0xFFFFFFFF 表示已暂停自动启动
   CHAR16    DefaultLabel[48];
   UINT8     ActivePage;           // 0 = 启动菜单, 1 = 高级工具
@@ -142,6 +143,17 @@ VOID
 UiRenderFull (
   IN CONST TB710FU_UI_SURFACE  *Surface,
   IN CONST TB710FU_UI_STATE    *State
+  );
+
+VOID
+UiRenderCharger (
+  IN CONST TB710FU_UI_SURFACE  *Surface,
+  IN UINT32                    Percent,
+  IN BOOLEAN                   Charging,
+  IN BOOLEAN                   ScreenOn,
+  IN UINT32                    PowerMw,
+  IN BOOLEAN                   AnimateOnly,
+  IN UINT32                    PhaseMs
   );
 
 VOID

@@ -60,7 +60,6 @@
   gQcomPkgTokenSpaceGuid.PcdPlatformType|"LA"
 
   # UniXNU 日志二维码前缀
-  gUniXNUPkgTokenSpaceGuid.PcdUniXNUDeviceModel|"TB710FU"
 
   # 启用自研 UFS 驱动（优先复用 ABL 现成链路，未建链时自建链以支持 A/B 切槽与 BCB）
   gTb710fuPkgTokenSpaceGuid.PcdUfsEnableSelfInit|1
@@ -76,7 +75,6 @@
   DeviceBootManagerLib|tb710fuPkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.inf
   MemoryMapLib|tb710fuPkg/Library/MemoryMapLib/MemoryMapLib.inf
   ConfigurationMapLib|tb710fuPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
-  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
   FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf
   QrEncoderLib|MsGraphicsPkg/Library/QrEncoderLib/QrEncoderLib.inf
   Tb710fuPmicLib|tb710fuPkg/Library/Tb710fuPmicLib/Tb710fuPmicLib.inf
@@ -86,19 +84,11 @@
 
 [Components]
   # UniXNU 启动链 + DarwinBoot（LZMA 内核解压）
-  UniXNUPkg/Application/UniXNU/UniXNU.inf
-  UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
-  UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
-  DarwinBootPkg/Driver/DarwinBoot.inf {
-    <LibraryClasses>
-      NULL|MdeModulePkg/Library/LzmaCustomDecompressLib/LzmaCustomDecompressLib.inf
-      ExtractGuidedSectionLib|MdePkg/Library/DxeExtractGuidedSectionLib/DxeExtractGuidedSectionLib.inf
-  }
 
   # TB710FU 自有组件
+  tb710fuPkg/Drivers/Tb710fuHandoffDxe/Tb710fuHandoffDxe.inf
   tb710fuPkg/Drivers/Tb710fuDisplayDxe/Tb710fuDisplayDxe.inf
   tb710fuPkg/Drivers/Tb710fuKeyInputDxe/Tb710fuKeyInputDxe.inf
-  tb710fuPkg/Drivers/Tb710fuRamoopsDxe/Tb710fuRamoopsDxe.inf
 !if $(TB710FU_ENABLE_PERIPH_PROBE) == 1
   tb710fuPkg/Drivers/Tb710fuTouchDxe/Tb710fuTouchDxe.inf
   tb710fuPkg/Drivers/Tb710fuBatteryDxe/Tb710fuBatteryDxe.inf
@@ -108,6 +98,7 @@
   tb710fuPkg/Drivers/Tb710fuCdcDxe/Tb710fuCdcDxe.inf
   tb710fuPkg/Drivers/Tb710fuSlotDxe/Tb710fuSlotDxe.inf
   tb710fuPkg/Applications/Tb710fuMenu/Tb710fuMenu.inf
+  tb710fuPkg/Applications/Tb710fuMenuLauncher/Tb710fuMenuLauncher.inf
 
 !if $(TB710FU_ENABLE_UFS) == 1
   # 仅加载已审计的最小 8 驱动 Qualcomm UFS 链（排除 2026-11-11 黑屏厂商集合）

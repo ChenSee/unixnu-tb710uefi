@@ -37,9 +37,9 @@ STATIC CONST CHAR8  *mDefaultId[] = {
 STATIC CONST CHAR16  *mDefaultTitle[] = {
   L"启动系统",
   L"启动安卓",
-  L"Fastbootd（A槽）",
+  L"Fastbootd",
   L"Fastboot（引导器）",
-  L"Recovery（A槽）",
+  L"Recovery",
   L"EDL 9008",
   L"槽位与固件信息",
   L"重设 A/B 槽位",
@@ -49,11 +49,11 @@ STATIC CONST CHAR16  *mDefaultTitle[] = {
 };
 
 STATIC CONST CHAR16  *mDefaultSub[] = {
-  L"继续当前启动链（UniXNU / 已安装系统）",
-  L"切到安卓槽并重启；安卓开机后自动切回本固件",
-  L"切 A 槽并写 BCB，重启进用户态 fastbootd",
-  L"写 bootonce-bootloader，重启进 ABL fastboot",
-  L"切 A 槽并写 boot-recovery，重启进恢复模式",
+  L"继续当前启动链（Linux / ESP）",
+  L"安卓",
+  L"重启进用户态 fastbootd",
+  L"重启进引导器 fastboot",
+  L"重启进恢复模式",
   L"平台专用复位进入紧急下载模式（9008）",
   L"查看活动槽、A/B 分区数与构建标记",
   L"重设活动槽与重试数并清除 BCB，恢复默认状态",
