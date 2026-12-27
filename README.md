@@ -23,6 +23,10 @@
 >   拦截进 ESP `MENU.EFI` 的 Linux 样式充电 UI（进度环、SDF 数字、闪电、真实功率 `--W`），
 >   绝不引导 Linux；长按电源 2 s 清标志回菜单，拔电 4 s 关机；交棒安卓时等长中和
 >   `androidboot.mode=charger` → `normal ` 防止黑屏。
+> - **免解锁机制**：Bootloader 全程上锁（`unlocked:no` / `flash.locked=1` / `verifiedbootstate=green`），
+>   不用 `fastboot flashing unlock`、不设 `vbmeta` flags2 关验签；`boot_a` 沿用设备 testkey
+>   `SHA256_RSA4096` AVB 链（pubkey sha1 `2597c218…`、salt `b344ddc1…`、rollback `1736035200`）
+>   重签后通过锁机验签，可通过 `adb root dd` / Linux `dd` / 9008 EDL 更新。
 
 ## 现状
 

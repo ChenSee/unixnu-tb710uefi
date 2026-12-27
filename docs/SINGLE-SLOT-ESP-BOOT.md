@@ -121,7 +121,35 @@ salt `b344ddc1`、rollback `1736035200`、三条 prop）与生产基线一致。
   写后必须回读校验）；日常更新只替换 ESP 上的 `MENU.EFI` / `ANDROID.IMG`。
 - **回退**：刷回刷机前的生产 `boot_a` 备份即可恢复原厂启动链；ESP 文件独立于 `boot_a`，不受影响。
 
-## 8. 已知限制
+## 8. 免解锁机制（Bootloader 保持 locked / AVB testkey 链）
+
+本分支**不要求解锁 Bootloader**，也不通过 `vbmeta` flags2 关闭验签；实机状态始终为
+`fastboot getvar unlocked:no`、Android `flash.locked=1` / `device_state=locked` /
+`verifiedbootstate=green`。原理是把 `boot_a` 纳入设备原有的 AVB 链：
+
+- 设备 `vbmeta_a` 的 `boot` 链分区描述符期望公钥 SHA-1 **`2597c218aae470a130f61162feaae70afd97f011`**
+  （对应 AOSP testkey RSA4096，`work_unlock/config495/keys/testkey_rsa4096.pem`），
+  与 `vbmeta_system` 的 `testkey_rsa2048(cdbb7717)` 一起构成免解锁 testkey 链。
+- `pack_boot_a_esp_android.py` 从本机生产 `boot_a` 备份继承 AVB 基线：
+  `SHA256_RSA4096`、salt `b344ddc133e77cb2924a5bdfac268509d542168c546b05c4443a23cceeea1a73`、
+  rollback `1736035200` 与三条 prop，再以同一 testkey 执行 `avbtool add_hash_footer`
+  重签新的 `boot_a`。锁着的 ABL 按链公钥验签通过，因此可直接更新 `boot_a`：
+  - Android 侧 `adb root dd`；
+  - Arch/Linux 侧 `dd` 到 `/dev/disk/by-partlabel/boot_a`；
+  - 必要时 EDL 9008 写入（写后必须回读 SHA-256 校验）。
+- **改 ramdisk/init_boot 时的正确签名法**（§95 实机验证）：补 `init_boot` 后用 testkey 重签
+  `init_boot` 的 AVB footer，并**仅原地重算 `vbmeta` 中 `init_boot` 的哈希描述符与 auth 签名**，
+  保持 `Flags=1`、其余描述符与 prop 逐字不变；`avbtool verify_image` 必须同时验过 footer 与
+  vbmeta 哈希。**绝不设 flags2 禁用校验**（曾导致红屏 "device is corrupt"），
+  也不要让 Magisk Manager 自行 Install 重签破坏链。
+- 坏启动耗尽 A 槽 retry 后，除重刷分区外还须修复 GPT 的 A 槽标志（清 unbootable 位、
+  置 `boot_a=0x7f`、重算 CRC），否则锁机 fastboot 无法 `set_active`，会直接掉进 fastboot。
+
+> 因此本机制对终端用户的收益是：**Bootloader 全程上锁、不抹 userdata、不需要 `fastboot flashing unlock`，
+> 仍能刷入 UEFI 并实现单槽双系统**；代价是必须使用与设备链匹配的 AVB 私钥重签 `boot_a`
+> （本仓库不分发私钥与生产 `boot_a`，请从自有设备/对应免解锁包获取）。
+
+## 9. 已知限制
 
 - 当前实机验证配置为 **8 GiB** 机型；12 GiB 内存表需另行核对。
 - 仅支持 A 槽单槽启动；B 槽机型或 ABL 强制双槽的设备不适用。
