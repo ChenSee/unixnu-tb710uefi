@@ -41,7 +41,6 @@
   INF tb710fuPkg/Drivers/Tb710fuPanelPowerDxe/Tb710fuPanelPowerDxe.inf
 !endif
   INF tb710fuPkg/Drivers/Tb710fuUfsDxe/Tb710fuUfsDxe.inf
-  INF tb710fuPkg/Drivers/Tb710fuSlotDxe/Tb710fuSlotDxe.inf
   INF tb710fuPkg/Drivers/Tb710fuCdcDxe/Tb710fuCdcDxe.inf
 
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf

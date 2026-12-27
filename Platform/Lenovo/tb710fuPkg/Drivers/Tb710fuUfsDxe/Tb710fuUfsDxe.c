@@ -416,14 +416,13 @@ UfsScsiCommand (
 }
 
 /**
-  发送 UFS Query Request UPIU 读写设备 Attribute（如 bBootLunEn = 0x00）。
+  发送 UFS Query Request UPIU 只读设备 Attribute（如 bBootLunEn = 0x00），不切槽。
 **/
 STATIC
 EFI_STATUS
 UfsQueryAttr (
-  IN     BOOLEAN  IsWrite,
   IN     UINT8    AttrId,
-  IN OUT UINT8    *Value
+  OUT    UINT8    *Value
   )
 {
   UINT8                Slot;
@@ -449,14 +448,11 @@ UfsQueryAttr (
 
   QueryReq->TransCode    = 0x16;
   QueryReq->TaskTag      = Slot;
-  QueryReq->QueryFunc    = IsWrite ? QUERY_FUNC_STD_WRITE_REQ : QUERY_FUNC_STD_READ_REQ;
-  QueryReq->Tsf.Opcode   = IsWrite ? UtpQueryFuncOpcodeWrAttr : UtpQueryFuncOpcodeRdAttr;
+  QueryReq->QueryFunc    = QUERY_FUNC_STD_READ_REQ;
+  QueryReq->Tsf.Opcode   = UtpQueryFuncOpcodeRdAttr;
   QueryReq->Tsf.DescId   = AttrId;
   QueryReq->Tsf.Index    = 0;
   QueryReq->Tsf.Selector = 0;
-  if (IsWrite) {
-    QueryReq->Tsf.Value = SwapBytes32 ((UINT32)(*Value));
-  }
 
   Trd->Int    = UFS_INTERRUPT_COMMAND;
   Trd->Dd     = UfsNoData;
@@ -515,46 +511,11 @@ UfsGetBootLun (
   )
 {
   (VOID)This;
-  return UfsQueryAttr (FALSE, 0x00, BootLun);
-}
-
-STATIC
-EFI_STATUS
-EFIAPI
-UfsSetBootLun (
-  IN  TB710FU_UFS_BOOT_LUN_PROTOCOL  *This,
-  IN  UINT8                          BootLun
-  )
-{
-  EFI_STATUS  Status;
-  UINT8       Val;
-  UINT8       Actual;
-
-  (VOID)This;
-  if ((BootLun != 1U) && (BootLun != 2U)) {
-    return EFI_INVALID_PARAMETER;
-  }
-  if ((mUfs == NULL) || !mUfs->AllowWrite) {
-    return EFI_WRITE_PROTECTED;
-  }
-
-  Val    = BootLun;
-  Status = UfsQueryAttr (TRUE, 0x00, &Val);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  Actual = 0;
-  Status = UfsQueryAttr (FALSE, 0x00, &Actual);
-  if (EFI_ERROR (Status) || (Actual != BootLun)) {
-    return EFI_DEVICE_ERROR;
-  }
-  return EFI_SUCCESS;
+  return UfsQueryAttr (0x00, BootLun);
 }
 
 STATIC TB710FU_UFS_BOOT_LUN_PROTOCOL  mUfsBootLunProtocol = {
-  UfsGetBootLun,
-  UfsSetBootLun
+  UfsGetBootLun
 };
 
 /**

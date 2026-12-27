@@ -1,12 +1,11 @@
 /** @file
-  TB710FU A/B 槽位读写库。
+  TB710FU 只读槽位查询 + misc BCB 写入库（单槽 ESP 引导专用）。
 
   职责：
-    1. 在任意 BlockIo 磁盘上定位 GPT（主表 + 备份表），找出带 _a/_b
-       后缀的 A/B 分区；
-    2. 读取 / 写入 GPT 分区项 Attributes 的 AB_PARTITION_ATTR_SLOT_ACTIVE
-       位（bit0），并重算分区项 CRC 与主/备 GPT 头 CRC 后落盘；
-    3. 提供 misc 分区 BCB 的 bootonce 命令写入（保留给 ABL 侧动作）。
+    1. 在任意 BlockIo 磁盘上定位 GPT（主表 + 备份表），只读枚举带 _a/_b
+       后缀的 A/B 分区及活动槽信息，供系统信息页与串口 diag 显示；
+    2. 提供 misc 分区 BCB 的 boot-fastboot / bootonce-bootloader 命令写入；
+    3. 绝不改写 GPT 分区属性、CRC 或 UFS bBootLunEn（单槽模式下已删除切槽）。
 
   依据：
     - AOSP hardware/qcom/bootctrl/boot_control.cpp 的 set_active_boot_slot()
@@ -39,12 +38,6 @@ typedef struct {
   UINTN     AbPartitionCount;  // 找到的 A/B 分区数
   BOOLEAN   HasGpt;            // 该磁盘是否有可解析 GPT
 } TB710FU_SLOT_INFO;
-
-typedef struct {
-  UINT64    DiskStartLba;      // A/B 分区项所在磁盘的起始 LBA（诊断用）
-  UINTN     PartitionCount;
-  BOOLEAN   Changed;           // 是否真的需要改动
-} TB710FU_SLOT_APPLY_RESULT;
 
 /**
   枚举所有整盘 BlockIo，判断哪一块是带 A/B 分区的系统盘，并读取当前活动槽。
@@ -89,26 +82,6 @@ Tb710fuSlotQuery (
   OUT EFI_HANDLE               *DiskHandle OPTIONAL,
   OUT EFI_BLOCK_IO_PROTOCOL    **BlockIo OPTIONAL,
   OUT EFI_DISK_IO_PROTOCOL     **DiskIo OPTIONAL
-  );
-
-/**
-  切换活动槽：目标槽所有 A/B 分区置 SLOT_ACTIVE，另一槽清除该位，
-  重算分区项 CRC 与主/备 GPT 头 CRC 并写回。
-
-  @param[in]  TargetSlot      目标槽（TB710FU_SLOT_A / _B）。
-  @param[in]  DryRun          TRUE 时只统计不写盘。
-
-  @retval EFI_SUCCESS         成功（或 DryRun 完成）。
-  @retval EFI_NOT_FOUND       找不到可切换的 A/B 分区。
-  @retval EFI_WRITE_PROTECTED 磁盘只读。
-  @retval EFI_ABORTED         GPT 结构校验失败，为避免写坏已中止。
-**/
-EFI_STATUS
-EFIAPI
-Tb710fuSlotSetActive (
-  IN  UINT8                  TargetSlot,
-  IN  BOOLEAN                DryRun,
-  OUT TB710FU_SLOT_APPLY_RESULT *Result OPTIONAL
   );
 
 /**

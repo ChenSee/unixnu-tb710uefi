@@ -49,7 +49,7 @@
 #define ACTION_RECOVERY    TB710FU_ACTION_RECOVERY
 #define ACTION_EDL         TB710FU_ACTION_EDL
 #define ACTION_ONESHOT     TB710FU_ACTION_SLOT_INFO
-#define ACTION_RESET_SLOT  TB710FU_ACTION_RESET_SLOT
+#define ACTION_RETIRED     ((TB710FU_MENU_ACTION)0xFD)  /* slot-switch card removed in single-slot mode */
 #define ACTION_CDC         TB710FU_ACTION_CDC
 #define ACTION_REBOOT      TB710FU_ACTION_REBOOT
 #define ACTION_SHUTDOWN    TB710FU_ACTION_SHUTDOWN
@@ -97,7 +97,6 @@ STATIC EDGES  mLastEdges;
 
 STATIC VOID SerialPrint (IN CHAR8 *Text);
 STATIC VOID DoCdcTest (VOID);
-STATIC EFI_STATUS DoResetSlot (VOID);
 STATIC VOID ShowSystemInfoModal (VOID);
 
 //
@@ -421,10 +420,10 @@ GetCardAction (
   STATIC CONST TB710FU_MENU_ACTION  Page1[6] = {
     ACTION_FASTBOOTD,
     ACTION_EDL,
-    ACTION_RESET_SLOT,
     ACTION_ONESHOT,
     ACTION_CDC,
-    ACTION_SHUTDOWN
+    ACTION_SHUTDOWN,
+    ACTION_RETIRED
   };
 
   if (Index >= 6U) {
@@ -452,7 +451,7 @@ BuildPageCards (
     mUiState.Cards[0].Tone      = UI_STATUS_READY;
     mUiState.Cards[0].Available = TRUE;
 
-    // 1: Android — direct handoff to the stock Android kernel packed in boot_a
+    // 1: Android — direct handoff to the stock Android Image loaded from ESP \EFI\TB710FU\ANDROID.IMG
     if (mAndroidHandoffReady) {
       UnicodeSPrint (mSubBuf[1], sizeof (mSubBuf[1]), L"就绪 · 启动安卓");
     } else {
@@ -521,43 +520,42 @@ BuildPageCards (
     mUiState.Cards[1].Tone      = UI_STATUS_WARN;
     mUiState.Cards[1].Available = TRUE;
 
-    // 2: 重设 A/B 槽位
-    UnicodeSPrint (mSubBuf[2], sizeof (mSubBuf[2]), L"%s",
-                   mSlotOk ? L"重置槽位属性并清 BCB" : L"不可用 · 无分区表");
-    mUiState.Cards[2].Title     = L"重设槽位";
+    // 2: 系统与硬件信息
+    UnicodeSPrint (mSubBuf[2], sizeof (mSubBuf[2]), L"电池 · 触控 · 面板");
+    mUiState.Cards[2].Title     = L"系统信息";
     mUiState.Cards[2].Subtitle  = mSubBuf[2];
-    mUiState.Cards[2].Icon      = UI_ICON_RESET_SLOT;
-    mUiState.Cards[2].IconColor = UI_COLOR_WARN;
-    mUiState.Cards[2].Tone      = mSlotOk ? UI_STATUS_READY : UI_STATUS_DIM;
-    mUiState.Cards[2].Available = mSlotOk;
+    mUiState.Cards[2].Icon      = UI_ICON_SYSINFO;
+    mUiState.Cards[2].IconColor = UI_COLOR_CYAN;
+    mUiState.Cards[2].Tone      = UI_STATUS_READY;
+    mUiState.Cards[2].Available = TRUE;
 
-    // 3: 系统与硬件信息
-    UnicodeSPrint (mSubBuf[3], sizeof (mSubBuf[3]), L"槽位 · 电池 · 触控 · 面板");
-    mUiState.Cards[3].Title     = L"系统信息";
-    mUiState.Cards[3].Subtitle  = mSubBuf[3];
-    mUiState.Cards[3].Icon      = UI_ICON_SYSINFO;
-    mUiState.Cards[3].IconColor = UI_COLOR_CYAN;
-    mUiState.Cards[3].Tone      = UI_STATUS_READY;
-    mUiState.Cards[3].Available = TRUE;
-
-    // 4: 串口诊断
-    UnicodeSPrint (mSubBuf[4], sizeof (mSubBuf[4]), L"%s",
+    // 3: 串口诊断
+    UnicodeSPrint (mSubBuf[3], sizeof (mSubBuf[3]), L"%s",
                    (mSerial != NULL) ? L"就绪 · 输出至 CDC-ACM" : L"未启用 · CDC 不可用");
-    mUiState.Cards[4].Title     = L"串口诊断";
-    mUiState.Cards[4].Subtitle  = mSubBuf[4];
-    mUiState.Cards[4].Icon      = UI_ICON_SERIAL;
-    mUiState.Cards[4].IconColor = UI_COLOR_OK;
-    mUiState.Cards[4].Tone      = (mSerial != NULL) ? UI_STATUS_READY : UI_STATUS_DIM;
-    mUiState.Cards[4].Available = (mSerial != NULL);
+    mUiState.Cards[3].Title     = L"串口诊断";
+    mUiState.Cards[3].Subtitle  = mSubBuf[3];
+    mUiState.Cards[3].Icon      = UI_ICON_SERIAL;
+    mUiState.Cards[3].IconColor = UI_COLOR_OK;
+    mUiState.Cards[3].Tone      = (mSerial != NULL) ? UI_STATUS_READY : UI_STATUS_DIM;
+    mUiState.Cards[3].Available = (mSerial != NULL);
 
-    // 5: 关机
-    UnicodeSPrint (mSubBuf[5], sizeof (mSubBuf[5]), L"安全断电关机");
-    mUiState.Cards[5].Title     = L"关机";
+    // 4: 关机
+    UnicodeSPrint (mSubBuf[4], sizeof (mSubBuf[4]), L"安全断电关机");
+    mUiState.Cards[4].Title     = L"关机";
+    mUiState.Cards[4].Subtitle  = mSubBuf[4];
+    mUiState.Cards[4].Icon      = UI_ICON_SHUTDOWN;
+    mUiState.Cards[4].IconColor = UI_COLOR_DANGER;
+    mUiState.Cards[4].Tone      = UI_STATUS_DANGER;
+    mUiState.Cards[4].Available = TRUE;
+
+    // 5: 原「重设 A/B 槽位」已删除（单槽 + ESP 全内核，不再切槽）
+    UnicodeSPrint (mSubBuf[5], sizeof (mSubBuf[5]), L"单槽模式 · 无 A/B 切槽");
+    mUiState.Cards[5].Title     = L"已移除";
     mUiState.Cards[5].Subtitle  = mSubBuf[5];
-    mUiState.Cards[5].Icon      = UI_ICON_SHUTDOWN;
-    mUiState.Cards[5].IconColor = UI_COLOR_DANGER;
-    mUiState.Cards[5].Tone      = UI_STATUS_DANGER;
-    mUiState.Cards[5].Available = TRUE;
+    mUiState.Cards[5].Icon      = UI_ICON_RESET_SLOT;
+    mUiState.Cards[5].IconColor = UI_COLOR_WARN;
+    mUiState.Cards[5].Tone      = UI_STATUS_DIM;
+    mUiState.Cards[5].Available = FALSE;
   }
 }
 
@@ -716,33 +714,7 @@ CheckAndroidSlotA (
   return TRUE;
 }
 
-STATIC
-EFI_STATUS
-SetSlotA (
-  VOID
-  )
-{
-  TB710FU_SLOT_APPLY_RESULT  Result;
-
-  ZeroMem (&Result, sizeof (Result));
-  if (EFI_ERROR (Tb710fuSlotSetActive (TB710FU_SLOT_A, FALSE, &Result))) {
-    ShowToastAndWait (L"切到 A 槽失败，GPT 未被修改", UI_COLOR_DANGER, 2200);
-    return EFI_DEVICE_ERROR;
-  }
-  return EFI_SUCCESS;
-}
-
-STATIC
-VOID
-ClearBcb (
-  VOID
-  )
-{
-  if (EFI_ERROR (Tb710fuBootSlotWriteBcb ("", NULL))) {
-    DEBUG ((DEBUG_ERROR, "Tb710fuMenu: 切槽失败后清除 BCB 也失败\n"));
-  }
-}
-
+/** Fastbootd via misc BCB only: single-slot boot never touches GPT or bBootLunEn. */
 STATIC
 EFI_STATUS
 BootToFastbootd (
@@ -757,17 +729,12 @@ BootToFastbootd (
   Status = Tb710fuBootSlotWriteBcb ("boot-fastboot", NULL);
   if (EFI_ERROR (Status)) {
     CHAR16  Msg[80];
-    UnicodeSPrint (Msg, sizeof (Msg), L"写入 misc BCB 失败 (%r)，未切槽", Status);
+    UnicodeSPrint (Msg, sizeof (Msg), L"写入 misc BCB 失败 (%r)", Status);
     ShowToastAndWait (Msg, UI_COLOR_DANGER, 2200);
     return Status;
   }
   (VOID)MenuSetPmk8550RebootMode (0x00U);
-  Status = SetSlotA ();
-  if (EFI_ERROR (Status)) {
-    ClearBcb ();
-    return Status;
-  }
-  ShowToastAndWait (L"重启进入 Fastbootd（A 槽）", UI_COLOR_OK, 1000);
+  ShowToastAndWait (L"重启进入 Fastbootd（A 槽，不切槽）", UI_COLOR_OK, 1000);
   MenuPsciColdReset ();
   return EFI_SUCCESS;
 }
@@ -840,34 +807,6 @@ BootToEdl (
   (VOID)MenuSmc4 (0xC4000012ULL, 0x80000000ULL, 1ULL, 0, NULL);
   (VOID)MenuSmc4 (0xC4000012ULL, 0x80000001ULL, 1ULL, 0, NULL);
   MenuPsciColdReset ();
-  return EFI_SUCCESS;
-}
-
-STATIC
-EFI_STATUS
-DoResetSlot (
-  VOID
-  )
-{
-  EFI_STATUS                 Status;
-  TB710FU_SLOT_APPLY_RESULT  Result;
-
-  if (!mSlotOk || (mSlotInfo.ActiveSlot == TB710FU_SLOT_UNKNOWN)) {
-    ShowToastAndWait (L"未找到 A/B 分区表，无法重设", UI_COLOR_DANGER, 2000);
-    return EFI_NOT_FOUND;
-  }
-
-  ZeroMem (&Result, sizeof (Result));
-  Status = Tb710fuSlotSetActive (mSlotInfo.ActiveSlot, FALSE, &Result);
-  if (EFI_ERROR (Status)) {
-    ShowToastAndWait (L"重设槽位失败", UI_COLOR_DANGER, 2200);
-    return Status;
-  }
-
-  (VOID)Tb710fuBootSlotWriteBcb ("", NULL);
-  (VOID)MenuSetPmk8550RebootMode (0x00U);
-  RefreshHardwareStatus ();
-  ShowToastAndWait (L"槽位已重设并清除 BCB", UI_COLOR_OK, 1500);
   return EFI_SUCCESS;
 }
 
@@ -1411,8 +1350,8 @@ ExecuteAction (
     case ACTION_ONESHOT:
       ShowSystemInfoModal ();
       return EFI_SUCCESS;
-    case ACTION_RESET_SLOT:
-      return DoResetSlot ();
+    case ACTION_RETIRED:
+      return EFI_UNSUPPORTED;  /* A/B slot switching removed in single-slot mode */
     case ACTION_CDC:
       DoCdcTest ();
       return EFI_SUCCESS;
@@ -1435,7 +1374,7 @@ SerialDispatch (
   )
 {
   if ((AsciiStrCmp (Command, "help") == 0) || (AsciiStrCmp (Command, "?") == 0)) {
-    SerialPrint ("commands: boot | android | fastbootd | fastboot | recovery | edl | diag | slot | resetslot | reboot | shutdown | help\r\n");
+    SerialPrint ("commands: boot | android | fastbootd | fastboot | recovery | edl | diag | slot | reboot | shutdown | help\r\n");
     return FALSE;
   } else if ((AsciiStrCmp (Command, "boot") == 0) || (AsciiStrCmp (Command, "xnu") == 0)) {
     SerialPrint ("booting ESP Linux...\r\n");
@@ -1446,7 +1385,7 @@ SerialDispatch (
     mSerialRequestedAndroid = TRUE;
     return FALSE;
   } else if (AsciiStrCmp (Command, "fastbootd") == 0) {
-    SerialPrint ("switching slot A and writing boot-fastboot...\r\n");
+    SerialPrint ("writing boot-fastboot BCB (no slot switch)...\r\n");
     (VOID)BootToFastbootd ();
     return TRUE;
   } else if ((AsciiStrCmp (Command, "fastboot") == 0) || (AsciiStrCmp (Command, "bootloader") == 0)) {
@@ -1455,6 +1394,9 @@ SerialDispatch (
     return TRUE;
   } else if (AsciiStrCmp (Command, "recovery") == 0) {
     SerialPrint ("recovery: retired\r\n");
+    return TRUE;
+  } else if (AsciiStrCmp (Command, "resetslot") == 0) {
+    SerialPrint ("resetslot: retired (single-slot ESP boot)\r\n");
     return TRUE;
   } else if ((AsciiStrCmp (Command, "edl") == 0) || (AsciiStrCmp (Command, "9008") == 0)) {
     SerialPrint ("entering EDL...\r\n");
@@ -1474,10 +1416,6 @@ SerialDispatch (
     }
     SerialPrint (Buf);
     ShowSystemInfoModal ();
-    return TRUE;
-  } else if (AsciiStrCmp (Command, "resetslot") == 0) {
-    SerialPrint ("resetting active slot and BCB...\r\n");
-    (VOID)DoResetSlot ();
     return TRUE;
   } else if ((AsciiStrCmp (Command, "reboot") == 0) || (AsciiStrCmp (Command, "reset") == 0)) {
     SerialPrint ("rebooting...\r\n");
@@ -2227,18 +2165,10 @@ UefiMain (
           return BootEspLinux ();
         }
 
-        if ((PendingAction == ACTION_RESET_SLOT) ||
-            (PendingAction == ACTION_EDL) ||
+        if ((PendingAction == ACTION_EDL) ||
             (PendingAction == ACTION_SHUTDOWN))
         {
-          if (PendingAction == ACTION_RESET_SLOT) {
-            UnicodeSPrint (ConfirmTitle, sizeof (ConfirmTitle), L"重设 A/B 槽位");
-            UnicodeSPrint (ConfirmQuestion, sizeof (ConfirmQuestion),
-                           L"确定重设当前槽位属性并清除 BCB？");
-            UnicodeSPrint (ConfirmDetail, sizeof (ConfirmDetail),
-                           L"将恢复活动槽优先级与重试计数，不会抹除用户数据。");
-            DangerConfirm = FALSE;
-          } else if (PendingAction == ACTION_EDL) {
+          if (PendingAction == ACTION_EDL) {
             UnicodeSPrint (ConfirmTitle, sizeof (ConfirmTitle), L"进入 EDL 9008");
             UnicodeSPrint (ConfirmQuestion, sizeof (ConfirmQuestion),
                            L"确定置位高通紧急下载模式并重启？");
@@ -2384,7 +2314,6 @@ UefiMain (
         LastSeconds = 0xFFFFFFFFU;
         FullRedraw (0xFFFFFFFFU);
       } else if ((mDefaultAction != ACTION_ONESHOT) &&
-                 (mDefaultAction != ACTION_RESET_SLOT) &&
                  (mDefaultAction != ACTION_CDC))
       {
         CleanupGraphics ();

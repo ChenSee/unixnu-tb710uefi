@@ -2,8 +2,8 @@
 
 > 本分支 `feat/single-slot-esp-boot` 相对 `main` 的**工作机制改进**，已在 TB710FU（SM8650Q-AB，
 > 仅 A 槽可启动的实机配置）上完成 Android / Linux / 关机充电三条路径端到端验证。
-> 上游 `main` 的“菜单常驻 + 模块回票”双槽闭环见 [README](../README.md#双系统怎么工作)；
-> 本文只描述本分支替换后的机制、代码位置与部署约束。
+> 上游 `main` 的“菜单常驻 + 模块回票”双槽闭环已在本分支**整段删除**；
+> 本文描述本分支替换后的机制、代码位置与部署约束。
 
 ## 1. 与上游机制的核心差异
 
@@ -20,6 +20,14 @@
 **为什么要改**：本机只能从 A 槽启动，上游双槽机制在 A 槽写 UEFI 固件后，选安卓切到 B 槽会直接黑屏；
 同时双槽机制必须依赖安卓侧回票模块，一旦系统未正常启动就无法回到菜单。单槽 + ESP 全内核把
 "选哪个系统" 从分区表操作降级为**内存中的内核加载与交棒**，彻底消除切槽、重启与回票模块。
+
+### 相对上游删除的切槽代码（本分支不再包含）
+
+- `Android/ksu-module/`：安卓侧回票模块，整目录删除；
+- `Platform/Lenovo/tb710fuPkg/Drivers/Tb710fuSlotDxe/`：切槽自检与 `tb710fu-unixnu` 标记驱动，整目录删除并从 `DXE.inc` / `APRIORI.inc` / `tb710fu.dsc` 移除；
+- `Tb710fuBootSlotLib::Tb710fuSlotSetActive()`、`CommitGpt()`、`VerifyGptCopy()`：GPT 属性写回与 CRC 重算路径全部删除，库只保留只读 `Tb710fuSlotQuery()` / `Tb710fuSlotDetectUefiSlot()` 与 misc BCB 写入 `Tb710fuBootSlotWriteBcb()`；
+- `Tb710fuUfsDxe::UfsSetBootLun()`：UFS `bBootLunEn` 写路径删除，`TB710FU_UFS_BOOT_LUN_PROTOCOL` 变为只读 `GetBootLun`；
+- `Tb710fuMenu.c` / `Tb710fuMenuConfig.*`：`DoSlotSwitch()` / `SetSlotA()` / `DoResetSlot()`、`TB710FU_ACTION_RESET_SLOT`、`resetslot` 菜单卡片/默认项/串口命令全部删除（`resetslot` 仅保留 retired 提示，Fastbootd 只写 `boot-fastboot` BCB，不切槽、不写 GPT）。
 
 ## 2. 两段式引导链
 
