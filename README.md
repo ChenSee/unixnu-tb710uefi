@@ -7,6 +7,23 @@
 
 本仓库只做一件事：**在本机已有的 ABL 点亮结果上，提供一个中文 UEFI 菜单，并支持在 UEFI 与安卓之间自由切换**。
 
+> **本分支 `feat/single-slot-esp-boot`：对上游工作机制的改进**
+> Fork 自 `limingerf/unixnu-tb710uefi@4c8a60c`，把上游的「**A/B 双槽切换 + 安卓 KernelSU 回票模块**」
+> 机制改造为「**单槽常驻 + 引导内核全部放 ESP + 第一级引导阶段关机充电**」，已在仅 A 槽可启动的
+> TB710FU 真机上打通 Android / Linux / 关机充电三条路径。完整机制、内存握手地址、构建与回退见
+> [`docs/SINGLE-SLOT-ESP-BOOT.md`](docs/SINGLE-SLOT-ESP-BOOT.md)。
+>
+> - **单槽，不切槽**：始终 A 槽启动；菜单选系统不再 `DoSlotSwitch()` 改 GPT / `bBootLunEn`，不再冷复位，
+>   也不需要 `Android/ksu-module` 回票；安卓由第一级 FD 在内存中直接交棒到内核入口。
+> - **引导内核全放 ESP**：`boot_a` 只保留 112 B `SamePkgBootShim.bin` + 3 MiB 第一级 UEFI FD
+>   （gzip 载荷 15.2 MiB → 1.23 MiB，AVB 基线不变）；安卓内核 `\EFI\TB710FU\ANDROID.IMG`、
+>   菜单 `\EFI\TB710FU\MENU.EFI`、GRUB `\EFI\BOOT\BOOTAA64.EFI` 及 Arch 内核/initrd/DTB 全部在 ESP，
+>   日常改菜单或内核只换 ESP 文件，不刷 `boot_a`、不进 EDL。
+> - **引导阶段关机充电**：第一级 `Tb710fuMenuLauncher` 读 PMK8550 SDAM_5/6 PON 日志判关机充电，
+>   拦截进 ESP `MENU.EFI` 的 Linux 样式充电 UI（进度环、SDF 数字、闪电、真实功率 `--W`），
+>   绝不引导 Linux；长按电源 2 s 清标志回菜单，拔电 4 s 关机；交棒安卓时等长中和
+>   `androidboot.mode=charger` → `normal ` 防止黑屏。
+
 ## 现状
 
 | 项目 | 状态 |
@@ -30,11 +47,14 @@
 
 ```
 Platform/Lenovo/tb710fuPkg/     包本体（DSC/FDF/DEC、驱动、菜单、字体、触控固件）
-  Drivers/                      Display / Touch / KeyInput / Battery / Ufs / Cdc / Slot
+  Drivers/                      Display / Touch / KeyInput / Battery / Ufs / Cdc / Slot / HandoffDxe
   Firmware/                     内置 Novatek NT36532 触控固件（novatek_nt36532_fw.bin）
   Library/                      Pmic / BootSlot / Spi / MemoryMap / ConfigurationMap
-  Applications/Tb710fuMenu/     现代 2x3 卡片中文菜单（自绘抗锯齿 UI）
-Android/ksu-module/             安卓侧 KernelSU/Magisk 模块：开机把活动槽指回本固件
+  Applications/Tb710fuMenu/     现代 2x3 卡片中文菜单（自绘抗锯齿 UI + SDF 字库 + 充电 UI）
+  Applications/Tb710fuMenuLauncher/  第一级引导：加载 ESP MENU.EFI + 安卓交棒 + 关机充电判据
+  SamePkgBootShim.S/.bin        112B 4 字节拷贝 Shim；pack_boot_a_esp_android.py 单槽打包脚本
+docs/SINGLE-SLOT-ESP-BOOT.md    本分支机制详解（单槽 / ESP 全内核 / 关机充电）
+Android/ksu-module/             仅 main 双槽机制使用；本分支单槽不需要
 Artifacts/                      产出物（FD + SHA-256）
 Scripts/                        构建与字体生成
 ```
@@ -62,7 +82,17 @@ MU_ROOT=/path/to/Mu-Silicium LLVM_BIN=/path/to/llvm/bin ./Scripts/build.sh
 
 字库由 `Scripts/gen_chinese_font.py` 生成 4bpp（16 级灰度）抗锯齿点阵（支持 Linux Noto Sans CJK 与 Windows 微软雅黑），产物已提交（`Include/Tb710fuFont.h`），正常构建不需要再跑。
 
-## 双系统怎么工作
+## 双系统怎么工作（上游 `main` 的双槽机制；本分支见下）
+
+> 本分支 `feat/single-slot-esp-boot` **不采用**下列双槽 + 模块回票闭环，而是始终 A 槽启动、
+> 所有引导内核放 ESP、直接内存交棒，详见 [`docs/SINGLE-SLOT-ESP-BOOT.md`](docs/SINGLE-SLOT-ESP-BOOT.md)：
+>
+> ```
+> ABL → boot_a(4KiB 占位 + 112B Shim + 3MiB 第一级 FD) → MENU.EFI(ESP)
+>   ├─ 关机插电(SDAM PON=charger) → UEFI 充电 UI（不引导 Linux）
+>   ├─ 选 Linux → \EFI\BOOT\BOOTAA64.EFI (GRUB) → Arch 内核/initrd/DTB (ESP)
+>   └─ 选安卓 → \EFI\TB710FU\ANDROID.IMG 载入 0x90000000 → 直接交棒 0x90000004
+> ```
 
 本机 **没有** `bootloader_control`（`misc` 里只有 `bootonce-bootloader`），`fastboot boot` 也不可用，
 槽位只体现在 GPT 分区项的 `SLOT_ACTIVE` 位。所以采用“**菜单常驻 + 模块回票**”的闭环：
