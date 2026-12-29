@@ -41,6 +41,28 @@
 #include "Protocol/Tb710fuUfsBootLun.h"
 #include "Tb710fuMenuConfig.h"
 #include "Tb710fuMenuUi.h"
+#include "Library/Tb710fuPmicLib.h"
+
+/* Path A: ADSP PIL bring-up (Tb710fuAdspPil.c) */
+EFI_STATUS Tb710fuAdspPilBringUp (VOID);
+BOOLEAN    Tb710fuForceChargerOnce (VOID);
+VOID       Tb710fuRpmhProbe (VOID);
+VOID       Tb710fuRpmhVote (VOID);
+VOID       Tb710fuScmAbiProbe (VOID);
+VOID       Tb710fuGlinkProbe (VOID);
+VOID       Tb710fuGlinkOpen (VOID);
+VOID       Tb710fuCachePath2Flags (VOID);
+VOID       Tb710fuSmp2pInit (VOID);
+VOID       Tb710fuAossQmpPrepare (VOID);
+VOID       Tb710fuSetSmemUc (VOID);
+BOOLEAN    Tb710fuDiagAutoExit (IN UINT32 NowMs);
+VOID       Tb710fuSmp2pWait (VOID);
+VOID       Tb710fuUcsiPd (VOID);
+VOID       Tb710fuQrtrPdr (VOID);
+VOID       Tb710fuChargerDiagDump (VOID);
+VOID       Tb710fuVbusProbe (VOID);
+VOID       Tb710fuPilLog (IN CONST CHAR8 *Text);
+VOID       Tb710fuReserveAdspCarveouts (VOID);
 
 #define ACTION_BOOT        TB710FU_ACTION_BOOT
 #define ACTION_PERMANENT   TB710FU_ACTION_PERMANENT
@@ -62,6 +84,12 @@ STATIC TB710FU_UI_STATE              mUiState;
 STATIC TB710FU_KEY_PROTOCOL          *mKeys;
 STATIC TB710FU_TOUCH_PROTOCOL        *mTouch;
 STATIC TB710FU_BATTERY_PROTOCOL      *mBattery;
+STATIC TB710FU_CHARGER_PROTOCOL      *mChargerProto;
+STATIC UINT32                         mChgBaseMv = 0U;  /* battery.cap resting mV */
+STATIC UINT32                         mChgOnCount = 0U; /* debounce charging gate */
+STATIC BOOLEAN                        mChgPd = FALSE;   /* PD fast-charge inferred from VBAT */
+STATIC UINT32                         mChgSocMilliPct = 0U; /* bounded SOC estimate */
+STATIC UINT32                         mChgInputPowerMw = 0U; /* calibrated USB input power */
 STATIC TB710FU_PANEL_POWER_PROTOCOL  *mPanelPower;
 STATIC EFI_SERIAL_IO_PROTOCOL        *mSerial;
 
@@ -312,6 +340,8 @@ RefreshBatteryState (
   )
 {
   TB710FU_BATTERY_INFO  Info;
+  TB710FU_CHARGE_STATE  ChargeState = Tb710fuChargeUnknown;
+  BOOLEAN               AdapterPresent = FALSE;
 
   mUiState.HasBattery      = FALSE;
   mUiState.BatteryPercent  = 0;
@@ -332,7 +362,45 @@ RefreshBatteryState (
       mUiState.BatteryMv       = Info.VoltageMv;
       mUiState.BatteryCharging = (Info.ChargeState == Tb710fuChargeCharging);
       mUiState.BatteryFull     = (Info.ChargeState == Tb710fuChargeFull);
-      mUiState.BatteryPowerMw  = Info.PowerMw;
+      /* UEFI stage has no reliable charger-register/power telemetry, so the
+       * charging gate uses VBAT charging overvoltage vs the resting
+       * battery.cap baseline: +60mV with 3 consecutive 500ms debounce
+       * suppresses plug-in transients; 0 immediately on unplug. */
+      if ((mChgBaseMv >= 2500U) &&
+          (Info.VoltageMv >= mChgBaseMv + 60U)) {
+        if (mChgOnCount < 3U) {
+          mChgOnCount++;
+        }
+      } else {
+        mChgOnCount = 0U;
+      }
+      /* PowerMw field only carries the charging gate (1000/0); no fabricated
+       * wattage is printed. PD is inferred from charging overvoltage >=90mV
+       * (5V charging stays below; 9V PD reaches higher). */
+      mChgPd = ((mChgOnCount >= 3U) &&
+                (Info.VoltageMv >= mChgBaseMv + 90U));
+      mUiState.BatteryPowerMw = (mChgOnCount >= 3U) ? 1000U : 0U;
+      mChgInputPowerMw = (mChgOnCount >= 3U) ? Info.PowerMw : 0U;
+      {
+        STATIC UINTN DiagCount = 0;
+        if (DiagCount < 24U) {
+          CHAR8 Line[128];
+          DiagCount++;
+          AsciiSPrint (Line, sizeof (Line),
+            "PWR diag=%u st=%u adp=%u mw=%u final=%u volt=%u base=%u cnt=%u pd=%u\r\n",
+            (UINT32)DiagCount, (UINT32)ChargeState, (UINT32)AdapterPresent,
+            Info.PowerMw, mUiState.BatteryPowerMw,
+            Info.VoltageMv, mChgBaseMv, mChgOnCount, (UINT32)mChgPd);
+          Tb710fuPilLog (Line);
+        }
+      }
+    } else {
+      mUiState.BatteryPowerMw = 0U;
+      /* Hold last valid power across transient ADC5 GetInfo failures
+       * (observed after ~120s of continuous charging); mChgOnCount also
+       * stays at its last valid value, and unplug shutdown cannot fire
+       * because VBAT overvoltage remains above BaseMv+60. No SDAM writes
+       * from MENU.EFI: PBS/ADSP owns SDAM for PD negotiation. */
     }
   }
 }
@@ -1589,14 +1657,14 @@ VOID
 ChargerFlushFrame (
   IN UINT32  Percent,
   IN BOOLEAN Charging,
-  IN UINT32  PowerMw,
+  IN BOOLEAN Pd,
   IN UINT32  PhaseMs
   )
 {
   UINTN  Pass;
 
   for (Pass = 0; Pass < 3U; Pass++) {
-    UiRenderCharger (&mSurface, Percent, Charging, TRUE, PowerMw, FALSE, PhaseMs);
+    UiRenderCharger (&mSurface, Percent, Charging, TRUE, 0U, Pd, FALSE, PhaseMs);
     MemoryFence ();
     gBS->Stall (20000);
   }
@@ -1616,31 +1684,6 @@ ChargerFlushBlack (
     MemoryFence ();
     gBS->Stall (20000);
   }
-}
-
-/* Voltage -> rough percent curve, identical to Tb710fuBatteryDxe mCurve.
- * Used only as a RELATIVE delta on top of the ESP true-capacity baseline. */
-STATIC
-UINT32
-ChgVoltageToPercent (
-  IN UINT32  Mv
-  )
-{
-  STATIC CONST UINT16  V[12] = { 4350, 4200, 4100, 4000, 3900, 3800, 3750, 3700, 3650, 3600, 3500, 3400 };
-  STATIC CONST UINT8   P[12] = { 100,  95,   88,   78,   65,   50,   40,   30,   20,   12,   5,    0 };
-  UINTN  I;
-
-  if (Mv >= V[0]) {
-    return 100U;
-  }
-  for (I = 0; I < 11U; I++) {
-    if ((Mv <= V[I]) && (Mv >= V[I + 1])) {
-      UINT32  Span = V[I] - V[I + 1];
-      UINT32  Pos  = Mv - V[I + 1];
-      return (UINT32)P[I + 1] + (Pos * (UINT32)(P[I] - P[I + 1])) / Span;
-    }
-  }
-  return 0U;
 }
 
 /** Read QBG true capacity baseline written by Arch to ESP:
@@ -1718,24 +1761,6 @@ ChgReadEspBatteryBaseline (
   return FALSE;
 }
 
-STATIC
-UINT32
-ChgBaselinePct (
-  IN UINT32  BasePct,
-  IN UINT32  BaseMv,
-  IN UINT32  CurMv
-  )
-{
-  INT32  Pct = (INT32)BasePct +
-               (INT32)ChgVoltageToPercent (CurMv) -
-               (INT32)ChgVoltageToPercent (BaseMv);
-
-  if (Pct < 0) {
-    return 0U;
-  }
-  return (Pct > 100) ? 100U : (UINT32)Pct;
-}
-
 /** Off-mode charging UI in first-stage UEFI: never boots Linux, never shows
   the menu until long power key. Short power toggles the backlight; unplugging
   VBUS for 3 s powers off. Entered only when MenuLauncher's SDAM_5/6 PON
@@ -1748,7 +1773,7 @@ RunUefiChargerUi (
   )
 {
   #define CHG_FRAME_MS      50U
-  #define CHG_POLL_MS       3000U
+  #define CHG_POLL_MS       500U     /* 2Hz power refresh; unplug timeout still 4s */
   #define CHG_TIMEOUT_MS    15000U
   #define CHG_LONG_MS       2000U
   #define CHG_UNPLUG_MS     4000U
@@ -1763,6 +1788,7 @@ RunUefiChargerUi (
   UINT32  PowerMw = 0;
   UINT32  LastWattStep = 0xFFFFFFFFU;
   BOOLEAN LastCharging = FALSE;
+  BOOLEAN LastPd = FALSE;
   BOOLEAN ScreenOn = TRUE;
   BOOLEAN LastPower = FALSE;
   BOOLEAN ArmLongPress = FALSE;
@@ -1773,8 +1799,48 @@ RunUefiChargerUi (
   UINT32  BaseMv = 0;
   BOOLEAN HasBase;
 
+  Tb710fuCachePath2Flags ();
+  Tb710fuReserveAdspCarveouts ();
   SerialPrint ("CHARGER: UEFI off-mode charging UI active\r\n");
+  Tb710fuPilLog ("CHARGER: UI ENTER\n");
+  {
+    CHAR8 FbMsg[96];
+    AsciiSPrint (FbMsg, sizeof (FbMsg), "CHARGER: FB=0x%llx DTB carveout=0x9de80000..0x9de8f000\n",
+      (mGop != NULL && mGop->Mode != NULL) ? (UINT64)mGop->Mode->FrameBufferBase : 0ULL);
+    Tb710fuPilLog (FbMsg);
+  }
+
+  /* Path A D0a/D0b: cmd-db probe + minimal RPMH active votes (no PAS SMC) */
+  Tb710fuRpmhProbe ();
+  Tb710fuRpmhVote ();
+  Tb710fuScmAbiProbe ();
+  Tb710fuGlinkProbe ();
+  /* Path 2: AOSS QMP load_state + APSS->ADSP SMP2P outbound BEFORE ADSP release. */
+  Tb710fuSetSmemUc ();
+  Tb710fuAossQmpPrepare ();
+  Tb710fuSmp2pInit ();
+  /* Path A: ADSP PIL bring-up for UCSI-over-PMIC-GLink PD fast charge.
+   * Production enables the full chain unconditionally in the charger UI;
+   * PD_* test switches are closed at function entry in Tb710fuAdspPil.c.
+   * No effect on normal boot. */
+  if (EFI_ERROR (Tb710fuAdspPilBringUp ())) {
+    SerialPrint ("CHARGER: ADSP PIL not enabled or failed\r\n");
+  } else {
+    SerialPrint ("CHARGER: AFTER PIL (serial)\r\n");
+    Tb710fuSmp2pWait ();
+    Tb710fuGlinkOpen ();
+    Tb710fuQrtrPdr ();
+    Tb710fuUcsiPd ();
+    SerialPrint ("CHARGER: AFTER GLINKOPEN (serial)\r\n");
+  }
+  Tb710fuChargerDiagDump ();
+  SerialPrint ("CHARGER: BEFORE baseline (serial)\r\n");
   HasBase = ChgReadEspBatteryBaseline (&BasePct, &BaseMv);
+  mChgBaseMv = HasBase ? BaseMv : 0U;
+  mChgSocMilliPct = HasBase ? (BasePct * 1000U) : 0U;
+  mChgOnCount = 0U;
+  mChgPd = FALSE;
+  LastPd = FALSE;
   if (HasBase) {
     CHAR8  Msg[96];
     AsciiSPrint (Msg, sizeof (Msg),
@@ -1783,21 +1849,23 @@ RunUefiChargerUi (
   }
   RefreshBatteryState ();
   DisplayPct = HasBase
-    ? ChgBaselinePct (BasePct, BaseMv, mUiState.BatteryMv)
+    ? BasePct
     : mUiState.BatteryPercent;
   PowerMw = mUiState.BatteryPowerMw;
   LastWattStep = PowerMw / 100U;
   /* Use real USB input power as the charging gate: ReadChargeState()'s
    * CHGR_STATUS bitfield does not reliably report Charging on this PMIC,
    * so the bolt icon was never drawn. */
-  LastCharging = mUiState.BatteryCharging || mUiState.BatteryFull || (PowerMw >= 100U);
-  ChargerFlushFrame (DisplayPct, LastCharging, PowerMw, 0);
+  LastCharging = (mChgOnCount >= 3U);
+  SerialPrint ("CHARGER: BEFORE ChargerFlushFrame (serial)\r\n");
+  ChargerFlushFrame (DisplayPct, LastCharging, mChgPd, 0);
+  Tb710fuPilLog ("CHARGER: UI FIRST FRAME\n");
   gBS->Stall (60000);
   if (mPanelPower != NULL) {
     mPanelPower->SetBrightness (mPanelPower, CHG_BL_LEVEL);
   }
   gBS->Stall (30000);
-  ChargerFlushFrame (DisplayPct, LastCharging, PowerMw, 0);
+  ChargerFlushFrame (DisplayPct, LastCharging, mChgPd, 0);
 
   while (TRUE) {
     TB710FU_KEY_STATE  Keys;
@@ -1816,33 +1884,58 @@ RunUefiChargerUi (
     if (NowMs - LastPollMs >= CHG_POLL_MS) {
       UINT32  RawPct;
       LastPollMs = NowMs;
+      Tb710fuVbusProbe ();
       RefreshBatteryState ();
+      if (HasBase && (mChgOnCount >= 3U)) {
+        /* Energy/coulomb integration anchored on ESP battery.cap QBG baseline.
+         * Info.PowerMw reads ~0.81x of real USB input power (38W vs external
+         * 47W bulk, 30W vs 37W after 60% SOC taper), so effective factor =
+         * 0.88 efficiency / 0.81 = 1.09 against 8860mAh x 3.85V = 34100mWh.
+         * Two-stage calibration: 40%->72% (~10min @47W + ~7min @37W) matches QBG.
+         * DeltaMilliPct = PmW * 1.09 * dt_ms / 3600000 * 100000 / 34100mWh. */
+        UINT32 PmW = mChgInputPowerMw;
+        UINT32 Delta;
+        if (PmW > 60000U) {
+          PmW = 60000U;
+        }
+        Delta = (UINT32)(((UINT64)PmW * 109ULL * CHG_POLL_MS * 100000ULL) /
+                         (100ULL * 3600000ULL * 34100ULL));
+        mChgSocMilliPct += Delta;
+        if (mChgSocMilliPct > 80000U) {
+          mChgSocMilliPct = 80000U;
+        }
+      }
       RawPct = HasBase
-        ? ChgBaselinePct (BasePct, BaseMv, mUiState.BatteryMv)
+        ? (mChgSocMilliPct / 1000U)
         : mUiState.BatteryPercent;
-      if (mUiState.HasBattery) {
+      if (HasBase || mUiState.HasBattery) {
+        /* Energy integration is monotonic and smooth: update on every
+         * integer percent step (about 37s at 38W) so the UI does not stay
+         * frozen for 75s due to the old +2/-3 noisy-voltage hysteresis.
+         * HasBase keeps the display alive even when BatteryDxe GetInfo()
+         * fails after ~120s of charging (mChgInputPowerMw held, integration
+         * continues); keep old hysteresis only for voltage-only fallback. */
         if ((DisplayPct == 0xFFFFFFFFU) ||
-            (RawPct >= DisplayPct + 2U) ||
-            (RawPct + 3U <= DisplayPct))
+            (HasBase && (RawPct != DisplayPct)) ||
+            (!HasBase && ((RawPct >= DisplayPct + 2U) ||
+                          (RawPct + 3U <= DisplayPct))))
         {
           DisplayPct = RawPct;
           Dirty = TRUE;
         }
       }
-      Charging = mUiState.BatteryCharging || mUiState.BatteryFull || (PowerMw >= 100U);
+      Charging = (mChgOnCount >= 3U);
       if (Charging != LastCharging) {
         LastCharging = Charging;
         Dirty = TRUE;
       }
       {
-        UINT32  NewPwr = mUiState.BatteryPowerMw;
-        INT32   Diff;
-        if (NewPwr < 100U) {
-          /* Ignore transient zero/unreadable samples; hold last valid power */
-          NewPwr = PowerMw;
-        }
-        Diff = (NewPwr > PowerMw) ? (INT32)(NewPwr - PowerMw) : -(INT32)(PowerMw - NewPwr);
-        if ((Diff >= 300) || (Diff <= -300) || ((NewPwr == 0U) != (PowerMw == 0U))) {
+        UINT32  RawPwr = mUiState.BatteryPowerMw;
+        UINT32  NewPwr = (RawPwr + PowerMw * 3U) / 4U;  /* EMA alpha=0.25 */
+        UINT32  OldW = (PowerMw + 500U) / 1000U;
+        UINT32  NewW = (NewPwr + 500U) / 1000U;
+        /* Redraw only when rounded integer watts change: stops flicker. */
+        if (NewW != OldW) {
           CHAR8  PwrMsg[96];
           PowerMw = NewPwr;
           LastWattStep = NewPwr / 100U;
@@ -1853,8 +1946,11 @@ RunUefiChargerUi (
         }
       }
 
-      if (mUiState.HasBattery && (PowerMw < 100U) &&
-          !mUiState.BatteryCharging && !mUiState.BatteryFull) {
+      /* Re-enable unplug shutdown using the reliable VBAT-overvoltage
+       * charging gate (mChgOnCount>=3 when attached, 0 when unplugged),
+       * replacing the old ADC PowerMw check that caused false shutdowns.
+       * Require battery.cap baseline so a missing baseline never shuts down. */
+      if (HasBase && (mChgOnCount == 0U)) {
         UnplugMs += CHG_POLL_MS;
         if (UnplugMs >= CHG_UNPLUG_MS) {
           SerialPrint ("CHARGER: unplugged -> shutdown\r\n");
@@ -1873,10 +1969,14 @@ RunUefiChargerUi (
         UnplugMs = 0;
       }
       /* Re-evaluate charging gate after the power reading update */
-      Charging = mUiState.BatteryCharging || mUiState.BatteryFull || (PowerMw >= 100U);
+      Charging = (mChgOnCount >= 3U);
       if (Charging != LastCharging) {
         LastCharging = Charging;
         Dirty = TRUE;
+      }
+      if (mChgPd != LastPd) {
+        LastPd = mChgPd;
+        Dirty = TRUE;          /* redraw static cache for PD glyph */
       }
     }
 
@@ -1901,13 +2001,13 @@ RunUefiChargerUi (
       if (!ScreenOn) {
         ScreenOn = TRUE;
         ScreenOnMs = NowMs;
-        ChargerFlushFrame (DisplayPct, Charging, PowerMw, NowMs);
+        ChargerFlushFrame (DisplayPct, Charging, mChgPd, NowMs);
         gBS->Stall (60000);
         if (mPanelPower != NULL) {
           mPanelPower->SetBrightness (mPanelPower, CHG_BL_LEVEL);
         }
         gBS->Stall (30000);
-        ChargerFlushFrame (DisplayPct, Charging, PowerMw, NowMs);
+        ChargerFlushFrame (DisplayPct, Charging, mChgPd, NowMs);
         Dirty = FALSE;
       }
     }
@@ -1941,14 +2041,15 @@ RunUefiChargerUi (
 
     if (ScreenOn) {
       if (Dirty) {
-        UiRenderCharger (&mSurface, DisplayPct, Charging, TRUE, PowerMw, FALSE, NowMs);
+        UiRenderCharger (&mSurface, DisplayPct, Charging, TRUE, 0U, mChgPd, FALSE, NowMs);
         Dirty = FALSE;
       } else if (Charging) {
         /* 50ms gloss sweep animation, bounding-box only */
-        UiRenderCharger (&mSurface, DisplayPct, Charging, TRUE, PowerMw, TRUE, NowMs);
+        UiRenderCharger (&mSurface, DisplayPct, Charging, TRUE, 0U, mChgPd, TRUE, NowMs);
       }
     }
   }
+  return EFI_SUCCESS;
 }
 
 EFI_STATUS
@@ -1989,9 +2090,11 @@ UefiMain (
   gBS->LocateProtocol (&gTb710fuKeyProtocolGuid, NULL, (VOID **)&mKeys);
   gBS->LocateProtocol (&gTb710fuTouchProtocolGuid, NULL, (VOID **)&mTouch);
   gBS->LocateProtocol (&gTb710fuBatteryProtocolGuid, NULL, (VOID **)&mBattery);
+  gBS->LocateProtocol (&gTb710fuChargerProtocolGuid, NULL, (VOID **)&mChargerProto);
   gBS->LocateProtocol (&gTb710fuPanelPowerProtocolGuid, NULL, (VOID **)&mPanelPower);
 
-  if (((CONST UINT64 *)(UINTN)TB_CHARGER_MODE_ADDR)[0] == TB_CHARGER_MODE_MAGIC) {
+  if (((CONST UINT64 *)(UINTN)TB_CHARGER_MODE_ADDR)[0] == TB_CHARGER_MODE_MAGIC ||
+      Tb710fuForceChargerOnce ()) {
     return RunUefiChargerUi ();
   }
 
