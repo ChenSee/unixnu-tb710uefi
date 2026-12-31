@@ -75,6 +75,7 @@
   DeviceBootManagerLib|tb710fuPkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.inf
   MemoryMapLib|tb710fuPkg/Library/MemoryMapLib/MemoryMapLib.inf
   ConfigurationMapLib|tb710fuPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
+  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
   FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf
   QrEncoderLib|MsGraphicsPkg/Library/QrEncoderLib/QrEncoderLib.inf
   Tb710fuPmicLib|tb710fuPkg/Library/Tb710fuPmicLib/Tb710fuPmicLib.inf
@@ -83,7 +84,15 @@
   Tb710fuI2cLib|tb710fuPkg/Library/Tb710fuI2cLib/Tb710fuI2cLib.inf
 
 [Components]
-  # UniXNU 启动链 + DarwinBoot（LZMA 内核解压）
+  # UniXNU 启动链 + DarwinBoot（LZMA 内核解压，单槽 ESP 版）
+  UniXNUPkg/Application/UniXNU/UniXNU.inf
+  UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
+  UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+  DarwinBootPkg/Driver/DarwinBoot.inf {
+    <LibraryClasses>
+      NULL|MdeModulePkg/Library/LzmaCustomDecompressLib/LzmaCustomDecompressLib.inf
+      ExtractGuidedSectionLib|MdePkg/Library/DxeExtractGuidedSectionLib/DxeExtractGuidedSectionLib.inf
+  }
 
   # TB710FU 自有组件
   tb710fuPkg/Drivers/Tb710fuHandoffDxe/Tb710fuHandoffDxe.inf
