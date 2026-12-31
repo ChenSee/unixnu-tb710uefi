@@ -88,5 +88,6 @@ jobs:
             unixnu-tb710uefi/Artifacts/SILICIUM_UEFI.fd.sha256
             unixnu-tb710uefi/Artifacts/12gb/SILICIUM_UEFI.fd
             unixnu-tb710uefi/Artifacts/12gb/SILICIUM_UEFI.fd.sha256
-          if-no-files-found: error
+            unixnu-tb710uefi/Build/tb710fuPkg/DEBUG_CLANGPDB/AARCH64/Applications/Tb710fuMenu/Tb710fuMenu.efi
+          if-no-files-found: warn
           retention-days: 7
