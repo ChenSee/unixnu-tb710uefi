@@ -452,7 +452,7 @@ ActionShortLabel (
 {
   switch (Action) {
     case ACTION_BOOT:
-      return L"Linux";
+      return L"UniXNU";
     case ACTION_PERMANENT:
       return L"Android";
     case ACTION_FASTBOOT:
@@ -512,7 +512,7 @@ BuildPageCards (
     // 0: UniXNU
     UnicodeSPrint (mSubBuf[0], sizeof (mSubBuf[0]), L"%s",
                    (mDefaultAction == ACTION_BOOT) ? L"就绪 · 默认启动" : L"就绪 · 启动系统");
-    mUiState.Cards[0].Title     = L"Linux";
+    mUiState.Cards[0].Title     = L"UniXNU";
     mUiState.Cards[0].Subtitle  = mSubBuf[0];
     mUiState.Cards[0].Icon      = UI_ICON_UNIXNU;
     mUiState.Cards[0].IconColor = UI_COLOR_ACCENT_SOFT;
@@ -1231,55 +1231,10 @@ BootEspLinux (
   VOID
   )
 {
-  EFI_STATUS                       Status;
-  EFI_HANDLE                      *Handles = NULL;
-  UINTN                            Count = 0;
-  UINTN                            Index;
-  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs;
-  EFI_FILE_PROTOCOL               *Root;
-  EFI_FILE_PROTOCOL               *File;
-  EFI_DEVICE_PATH_PROTOCOL        *Dp;
-  EFI_HANDLE                       ImageHandle = NULL;
-  CHAR16                           Path[] = L"\\EFI\\BOOT\\BOOTAA64.EFI";
-
-  Status = gBS->LocateHandleBuffer (ByProtocol,
-                  &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
-  if (EFI_ERROR (Status) || Count == 0) {
-    SerialPrint ("ESP: no SimpleFileSystem volume\r\n");
-    return EFI_NOT_FOUND;
-  }
-  for (Index = 0; Index < Count; Index++) {
-    Status = gBS->HandleProtocol (Handles[Index],
-                   &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs);
-    if (EFI_ERROR (Status)) {
-      continue;
-    }
-    Status = Fs->OpenVolume (Fs, &Root);
-    if (EFI_ERROR (Status)) {
-      continue;
-    }
-    Status = Root->Open (Root, &File, Path, EFI_FILE_MODE_READ, 0);
-    if (EFI_ERROR (Status)) {
-      Root->Close (Root);
-      continue;
-    }
-    File->Close (File);
-    Root->Close (Root);
-    Dp = FileDevicePath (Handles[Index], Path);
-    if (Dp == NULL) {
-      continue;
-    }
-    Status = gBS->LoadImage (FALSE, gImageHandle, Dp, NULL, 0, &ImageHandle);
-    FreePool (Dp);
-    if (EFI_ERROR (Status)) {
-      SerialPrint ("ESP: LoadImage failed\r\n");
-      continue;
-    }
-    SerialPrint ("ESP: starting BOOTAA64.EFI\r\n");
-    return gBS->StartImage (ImageHandle, NULL, NULL);
-  }
-  SerialPrint ("ESP: \\EFI\\BOOT\\BOOTAA64.EFI not found\r\n");
-  return EFI_NOT_FOUND;
+  // Single-slot ESP macOS: return EFI_SUCCESS so BDS launches the UniXNU
+  // boot manager, which reads \EFI\UniXNU\unixnu.toml from the ESP.
+  SerialPrint ("UNIXNU: handing off to BDS boot manager\r\n");
+  return EFI_SUCCESS;
 }
 
 #define TB_ANDROID_LOAD_MAX   0x2400000U   /* 36 MiB (Image is 0x21fba00) */
