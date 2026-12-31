@@ -79,7 +79,7 @@ jobs:
           TB710FU_RAM_GIB=8 bash ./Scripts/build.sh
           TB710FU_RAM_GIB=12 bash ./Scripts/build.sh
 
-      - name: Upload 8G & 12G UEFI artifacts
+      - name: Upload 8G & 12G UEFI artifacts + MENU.EFI
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: tb710fu-uefi-8g-12g-${{ github.run_id }}
@@ -88,6 +88,6 @@ jobs:
             unixnu-tb710uefi/Artifacts/SILICIUM_UEFI.fd.sha256
             unixnu-tb710uefi/Artifacts/12gb/SILICIUM_UEFI.fd
             unixnu-tb710uefi/Artifacts/12gb/SILICIUM_UEFI.fd.sha256
-            unixnu-tb710uefi/Build/tb710fuPkg/DEBUG_CLANGPDB/AARCH64/Applications/Tb710fuMenu/Tb710fuMenu.efi
-          if-no-files-found: warn
+            Mu-Silicium/Build/tb710fuPkg/DEBUG_CLANGPDB/AARCH64/tb710fuPkg/Applications/Tb710fuMenu/Tb710fuMenu/OUTPUT/Tb710fuMenu.efi
+          if-no-files-found: error
           retention-days: 7
